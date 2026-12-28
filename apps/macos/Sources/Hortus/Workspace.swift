@@ -2108,69 +2108,6 @@ final class Workspace {
         enqueueViewSwitch { [weak self] in await self?.toggleCurrentSourceMode() }
     }
 
-    private func captureReadingAnchor(from view: DiagramTextView, into document: NoteDocument) {
-        let preservedOffset = document.sourceAnchorViewportOffset
-        guard let coordinator = view.readingCoordinator else { return }
-        if coordinator.revealPending {
-            if let pendingLocation = coordinator.pendingRevealLocation {
-                document.sourceAnchor = pendingLocation
-            }
-            document.sourceAnchorViewportOffset = coordinator.pendingRevealOffset ?? preservedOffset
-            return
-        }
-        let selected = view.selectedRange()
-        let position = selected.length > 0 ? selected.location : coordinator.visibleInsertionPosition()
-        var mapped: Int?
-        var anchorDisplayPosition: Int?
-        if selected.length == 0, coordinator.atDocumentBottom() {
-            mapped = coordinator.sourceLength
-        } else if let position, let source = coordinator.sourcePosition(at: position) {
-            mapped = source
-            anchorDisplayPosition = position
-        } else if let fallback = coordinator.visibleInsertionPosition() {
-            mapped = coordinator.sourcePosition(at: fallback)
-            anchorDisplayPosition = fallback
-        }
-        if let mapped {
-            document.sourceAnchor = mapped
-            if selected.length == 0 { document.sourceSelectionLength = 0 }
-            document.sourceAnchorViewportOffset = anchorDisplayPosition.flatMap {
-                view.viewportOffsetForCharacter(at: $0)
-            }
-        } else {
-            document.sourceAnchorViewportOffset = preservedOffset
-        }
-    }
-
-    private func captureSourceSurfaceAnchor(from view: DiagramTextView, into document: NoteDocument) {
-        let preservedOffset = document.sourceAnchorViewportOffset
-        if let coordinator = view.editingCoordinator, coordinator.hasPendingInitialAnchor {
-            if let pendingLocation = coordinator.pendingInitialAnchorLocation {
-                document.sourceAnchor = pendingLocation
-            }
-            document.sourceAnchorViewportOffset = coordinator.pendingInitialAnchorOffset ?? preservedOffset
-            return
-        }
-        let selected = view.selectedRange()
-        if selected.location != NSNotFound, selected.location >= 0,
-           selected.location <= view.sourceUTF16Length,
-           view.sourceUTF16Length > 0 || document.text.isEmpty {
-            if let offset = view.viewportOffsetForCharacter(at: selected.location) {
-                document.sourceAnchor = selected.location
-                document.sourceSelectionLength = 0
-                document.sourceAnchorViewportOffset = offset
-            } else if let visible = view.visibleViewportAnchor() {
-                document.sourceAnchor = visible.location
-                document.sourceSelectionLength = 0
-                document.sourceAnchorViewportOffset = visible.offset
-            } else {
-                document.sourceAnchor = selected.location
-                document.sourceSelectionLength = 0
-                document.sourceAnchorViewportOffset = preservedOffset
-            }
-        }
-    }
-
     func toggleCurrentSourceMode() async {
         guard let document = current?.document, document.isMarkdown else { return }
         if document.marked { return }
@@ -2178,14 +2115,14 @@ final class Workspace {
         if document.reading {
             if next {
                 if let view = textView, view.readingCoordinator != nil {
-                    captureReadingAnchor(from: view, into: document)
+                    document.captureReadingAnchor(from: view)
                 }
                 if document.initialSourceStyles == nil {
                     document.initialSourceStyles = SourceStyling.request(document.io, since: .max, force: true)
                 }
             } else if let view = textView, !view.isReading {
                 guard !view.compositionActive, !view.hasMarkedText() else { return }
-                captureSourceSurfaceAnchor(from: view, into: document)
+                document.captureSourceSurfaceAnchor(from: view)
             }
             document.sourceMode = next
             return
@@ -2270,50 +2207,8 @@ final class Workspace {
         }
         #endif
         if document.reading {
-            let preservedOffset = document.sourceAnchorViewportOffset
-            if let view = textView, let coordinator = view.readingCoordinator {
-                if coordinator.revealPending {
-                    // 阅读表面前一次切态锚点尚未落地：沿用未落地的原锚点与像素偏移，防止快按 ⌘E 丢失偏移。
-                    if let pendingLocation = coordinator.pendingRevealLocation {
-                        document.sourceAnchor = pendingLocation
-                    }
-                    document.sourceAnchorViewportOffset = coordinator.pendingRevealOffset ?? preservedOffset
-                } else {
-                    let selected = view.selectedRange()
-                    let position = selected.length > 0 ? selected.location : coordinator.visibleInsertionPosition()
-                    var mapped: Int?
-                    var anchorDisplayPosition: Int?
-                    if selected.length == 0, coordinator.atDocumentBottom() {
-                        // 无选区且视口在文末：保留 EOF；显式选区仍按选区映射。
-                        mapped = coordinator.sourceLength
-                    } else if let position, let source = coordinator.sourcePosition(at: position) {
-                        mapped = source
-                        anchorDisplayPosition = position
-                    } else if let fallback = coordinator.visibleInsertionPosition() {
-                        mapped = coordinator.sourcePosition(at: fallback)
-                        anchorDisplayPosition = fallback
-                    }
-                    if let mapped {
-                        document.sourceAnchor = mapped
-                        if selected.length == 0 { document.sourceSelectionLength = 0 }
-                        document.sourceAnchorViewportOffset = anchorDisplayPosition.flatMap {
-                            view.viewportOffsetForCharacter(at: $0)
-                        }
-                    } else {
-                        document.sourceAnchorViewportOffset = preservedOffset
-                    }
-                    #if DEBUG && HORTUS_DEBUG_INSPECTION
-                    if AnchorInspection.isActive {
-                        var details = AnchorInspection.snapshot(view, document: document)
-                        details["sample_position"] = position ?? NSNotFound
-                        details["selected_location"] = selected.location
-                        details["selected_length"] = selected.length
-                        details["mapped_source"] = mapped ?? NSNotFound
-                        details["at_bottom"] = coordinator.atDocumentBottom()
-                        AnchorInspection.record("toggle_reading_anchor", details)
-                    }
-                    #endif
-                }
+            if let view = textView {
+                document.captureReadingAnchor(from: view)
             } else {
                 #if DEBUG && HORTUS_DEBUG_INSPECTION
                 if AnchorInspection.isActive {
@@ -2326,7 +2221,6 @@ final class Workspace {
                 document.initialSourceStyles = SourceStyling.request(document.io, since: .max, force: true)
             }
         } else {
-            let preservedOffset = document.sourceAnchorViewportOffset
             // 只接受真正的编辑表面；过渡中仍挂载的阅读面使用显示坐标，不能写进源码锚点。
             let editing = textView.flatMap { $0.isReading ? nil : $0 }
             if let editing {
@@ -2338,21 +2232,8 @@ final class Workspace {
                         document.sourceSelectionLength = 0
                         document.sourceAnchorViewportOffset = editing.viewportOffsetForCharacter(at: tableRange.location)
                     }
-                } else if let coordinator = editing.editingCoordinator, coordinator.hasPendingInitialAnchor {
-                    // 编辑表面初始锚点仍在等待首轮样式/排版落地：沿用未落地的原锚点与像素偏移。
-                    if let pendingLocation = coordinator.pendingInitialAnchorLocation {
-                        document.sourceAnchor = pendingLocation
-                    }
-                    document.sourceAnchorViewportOffset = coordinator.pendingInitialAnchorOffset ?? preservedOffset
                 } else {
-                    let selected = editing.selectedRange()
-                    if selected.location != NSNotFound, selected.location >= 0,
-                       selected.location <= editing.sourceUTF16Length,
-                       editing.sourceUTF16Length > 0 || document.text.isEmpty {
-                        document.sourceAnchor = selected.location
-                        document.sourceSelectionLength = 0
-                        document.sourceAnchorViewportOffset = editing.viewportOffsetForCharacter(at: selected.location)
-                    }
+                    document.captureSourceSurfaceAnchor(from: editing)
                 }
             }
             #if DEBUG && HORTUS_DEBUG_INSPECTION

@@ -517,6 +517,93 @@ struct M13Tests {
 
     // MARK: - M13b A1：双向切换精确视口偏移保锚与异步图表/表格安装零跳动补偿
 
+    @Test func togglePreservesCaretInStandaloneWindow() async throws {
+        _ = NSApplication.shared
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = ApplicationWorkspace()
+        app.core = try WorkspaceCore.inDirectories(config: root.appendingPathComponent("config").path,
+                                                    cache: root.appendingPathComponent("cache").path)
+        let url = root.appendingPathComponent("toggle.md")
+        let source = (1...140).map { "第\($0)段 😀 **粗体** 和正文内容。" }.joined(separator: "\n\n")
+        try source.write(to: url, atomically: true, encoding: .utf8)
+        _ = await app.openExternalURLs([url], presentAlerts: false)
+        let controller = try #require(app.standaloneRecords.first)
+        func surface(reading: Bool) async throws -> DiagramTextView {
+            for _ in 0..<400 {
+                if let view = controller.textView, view.isReading == reading,
+                   view.window != nil, view.sourceUTF16Length > 0, !view.diagramPending,
+                   view.readingCoordinator?.pending != true, view.editingCoordinator?.hasPendingInitialAnchor != true {
+                    view.layoutSubtreeIfNeeded()
+                    return view
+                }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            Issue.record("切换视图后等待正文排版超时")
+            return try #require(controller.textView)
+        }
+        let target = (source as NSString).range(of: "第91段 😀 **粗体** 和")
+        try #require(target.location != NSNotFound)
+        let caret = NSMaxRange(target)
+        let editor = try await surface(reading: false)
+        editor.revealCharacter(at: caret, viewportOffset: 180)
+        for _ in 0..<2 {
+            await controller.toggleCurrentView()
+            let reading = try await surface(reading: true)
+            let display = try #require(reading.readingCoordinator?.displayPosition(source: caret))
+            #expect(reading.viewportOffsetForCharacter(at: display) != nil)
+            await controller.toggleCurrentView()
+            let restored = try await surface(reading: false)
+            #expect(restored.selectedRange().location == caret)
+            #expect(restored.viewportOffsetForCharacter(at: caret) != nil)
+        }
+        await app.closeStandaloneAfterPromotion(controller)
+    }
+
+    @Test func toggleUsesNewReadingCaretEvenNearBottom() async throws {
+        let source = (1...140).map { "第\($0)段 **粗体** 后面的正文。" }.joined(separator: "\n\n")
+        let f = try ReadingTests.Fixture(source)
+        f.view.minimumDocumentHeightForTesting = 0
+        try await f.start()
+        let workspace = Workspace()
+        workspace.tabs = [NoteTab(path: f.editing.path, document: f.document, loading: false)]
+        workspace.selected = f.editing.path
+        f.document.reading = true
+        f.coordinator.reveal(source: (source as NSString).length)
+        f.editing.layoutHost()
+        let target = (source as NSString).range(of: "第139段 **粗体** 后")
+        try #require(target.location != NSNotFound)
+        let caret = NSMaxRange(target)
+        let display = f.coordinator.displayPosition(source: caret)
+        f.view.setSelectedRange(NSRange(location: display, length: 0))
+        let offset = try #require(f.view.viewportOffsetForCharacter(at: display))
+        await workspace.toggleCurrentView()
+        #expect(f.document.sourceAnchor == caret)
+        #expect(f.document.sourceAnchorViewportOffset == offset)
+        await f.close()
+    }
+
+    @Test func toggleUsesVisibleParagraphWhenEditingCaretIsOffscreen() async throws {
+        let source = (1...140).map { "段落 \($0) 的内容" }.joined(separator: "\n\n")
+        let f = try EditingTests.Fixture(source)
+        f.view.minimumDocumentHeightForTesting = 0
+        try await f.ready()
+        let workspace = Workspace()
+        workspace.tabs = [NoteTab(path: f.path, document: f.document, loading: false)]
+        workspace.selected = f.path
+        f.document.reading = false
+        f.view.setSelectedRange(NSRange(location: 0, length: 0))
+        f.scroll.contentView.scroll(to: CGPoint(x: 0, y: 1700))
+        f.scroll.reflectScrolledClipView(f.scroll.contentView)
+        f.layoutHost()
+        let visible = try #require(f.view.visibleViewportAnchor())
+        #expect(visible.location > 0)
+        await workspace.toggleCurrentView()
+        #expect(f.document.sourceAnchor == visible.location)
+        #expect(f.document.sourceAnchorViewportOffset == visible.offset)
+        await f.close()
+    }
+
     @Test func readEditRoundTripPreservesViewportOffsetAcrossPrecedingDiagramsAndTables() async throws {
         let source = Self.longRichDocument
         let reading = try ReadingTests.Fixture(source)

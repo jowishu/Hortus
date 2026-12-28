@@ -401,83 +401,20 @@ final class StandaloneDocumentController: Identifiable {
         enqueueViewSwitch { [weak self] in await self?.toggleCurrentSourceMode() }
     }
 
-    private func captureReadingAnchor(from view: DiagramTextView) {
-        let preservedOffset = document.sourceAnchorViewportOffset
-        guard let coordinator = view.readingCoordinator else { return }
-        if coordinator.revealPending {
-            if let pendingLocation = coordinator.pendingRevealLocation {
-                document.sourceAnchor = pendingLocation
-            }
-            document.sourceAnchorViewportOffset = coordinator.pendingRevealOffset ?? preservedOffset
-            return
-        }
-        let selected = view.selectedRange()
-        let position = selected.length > 0 ? selected.location : coordinator.visibleInsertionPosition()
-        var mapped: Int?
-        var anchorDisplayPosition: Int?
-        if selected.length == 0, coordinator.atDocumentBottom() {
-            mapped = coordinator.sourceLength
-        } else if let position, let source = coordinator.sourcePosition(at: position) {
-            mapped = source
-            anchorDisplayPosition = position
-        } else if let fallback = coordinator.visibleInsertionPosition() {
-            mapped = coordinator.sourcePosition(at: fallback)
-            anchorDisplayPosition = fallback
-        }
-        if let mapped {
-            document.sourceAnchor = mapped
-            if selected.length == 0 { document.sourceSelectionLength = 0 }
-            document.sourceAnchorViewportOffset = anchorDisplayPosition.flatMap {
-                view.viewportOffsetForCharacter(at: $0)
-            }
-        } else {
-            document.sourceAnchorViewportOffset = preservedOffset
-        }
-    }
-
-    private func captureSourceSurfaceAnchor(from view: DiagramTextView) {
-        let preservedOffset = document.sourceAnchorViewportOffset
-        if let coordinator = view.editingCoordinator, coordinator.hasPendingInitialAnchor {
-            if let pendingLocation = coordinator.pendingInitialAnchorLocation {
-                document.sourceAnchor = pendingLocation
-            }
-            document.sourceAnchorViewportOffset = coordinator.pendingInitialAnchorOffset ?? preservedOffset
-            return
-        }
-        let selected = view.selectedRange()
-        if selected.location != NSNotFound, selected.location >= 0,
-           selected.location <= view.sourceUTF16Length,
-           view.sourceUTF16Length > 0 || document.text.isEmpty {
-            if let offset = view.viewportOffsetForCharacter(at: selected.location) {
-                document.sourceAnchor = selected.location
-                document.sourceSelectionLength = 0
-                document.sourceAnchorViewportOffset = offset
-            } else if let visible = view.visibleViewportAnchor() {
-                document.sourceAnchor = visible.location
-                document.sourceSelectionLength = 0
-                document.sourceAnchorViewportOffset = visible.offset
-            } else {
-                document.sourceAnchor = selected.location
-                document.sourceSelectionLength = 0
-                document.sourceAnchorViewportOffset = preservedOffset
-            }
-        }
-    }
-
     func toggleCurrentSourceMode() async {
         guard document.isMarkdown, !document.marked else { return }
         let next = !document.sourceMode
         if document.reading {
             if next {
                 if let view = textView, view.readingCoordinator != nil {
-                    captureReadingAnchor(from: view)
+                    document.captureReadingAnchor(from: view)
                 }
                 if document.initialSourceStyles == nil {
                     document.initialSourceStyles = SourceStyling.request(document.io, since: .max, force: true)
                 }
             } else if let view = textView, !view.isReading {
                 guard !view.compositionActive, !view.hasMarkedText() else { return }
-                captureSourceSurfaceAnchor(from: view)
+                document.captureSourceSurfaceAnchor(from: view)
             }
             document.sourceMode = next
             return
@@ -547,43 +484,13 @@ final class StandaloneDocumentController: Identifiable {
         }
         guard !document.marked else { return }
         if document.reading {
-            let preservedOffset = document.sourceAnchorViewportOffset
-            if let view = textView, let coordinator = view.readingCoordinator {
-                if coordinator.revealPending {
-                    if let pendingLocation = coordinator.pendingRevealLocation {
-                        document.sourceAnchor = pendingLocation
-                    }
-                    document.sourceAnchorViewportOffset = coordinator.pendingRevealOffset ?? preservedOffset
-                } else {
-                    let selected = view.selectedRange()
-                    let position = selected.length > 0 ? selected.location : coordinator.visibleInsertionPosition()
-                    var mapped: Int?
-                    var anchorDisplayPosition: Int?
-                    if selected.length == 0, coordinator.atDocumentBottom() {
-                        mapped = coordinator.sourceLength
-                    } else if let position, let source = coordinator.sourcePosition(at: position) {
-                        mapped = source
-                        anchorDisplayPosition = position
-                    } else if let fallback = coordinator.visibleInsertionPosition() {
-                        mapped = coordinator.sourcePosition(at: fallback)
-                        anchorDisplayPosition = fallback
-                    }
-                    if let mapped {
-                        document.sourceAnchor = mapped
-                        if selected.length == 0 { document.sourceSelectionLength = 0 }
-                        document.sourceAnchorViewportOffset = anchorDisplayPosition.flatMap {
-                            view.viewportOffsetForCharacter(at: $0)
-                        }
-                    } else {
-                        document.sourceAnchorViewportOffset = preservedOffset
-                    }
-                }
+            if let view = textView {
+                document.captureReadingAnchor(from: view)
             }
             if document.initialSourceStyles == nil {
                 document.initialSourceStyles = SourceStyling.request(document.io, since: .max, force: true)
             }
         } else {
-            let preservedOffset = document.sourceAnchorViewportOffset
             let editing = textView.flatMap { $0.isReading ? nil : $0 }
             if let editing {
                 if editing.tableEditor.isActive {
@@ -594,20 +501,8 @@ final class StandaloneDocumentController: Identifiable {
                         document.sourceSelectionLength = 0
                         document.sourceAnchorViewportOffset = editing.viewportOffsetForCharacter(at: tableRange.location)
                     }
-                } else if let coordinator = editing.editingCoordinator, coordinator.hasPendingInitialAnchor {
-                    if let pendingLocation = coordinator.pendingInitialAnchorLocation {
-                        document.sourceAnchor = pendingLocation
-                    }
-                    document.sourceAnchorViewportOffset = coordinator.pendingInitialAnchorOffset ?? preservedOffset
                 } else {
-                    let selected = editing.selectedRange()
-                    if selected.location != NSNotFound, selected.location >= 0,
-                       selected.location <= editing.sourceUTF16Length,
-                       editing.sourceUTF16Length > 0 || document.text.isEmpty {
-                        document.sourceAnchor = selected.location
-                        document.sourceSelectionLength = 0
-                        document.sourceAnchorViewportOffset = editing.viewportOffsetForCharacter(at: selected.location)
-                    }
+                    document.captureSourceSurfaceAnchor(from: editing)
                 }
             }
             await document.saveNow()

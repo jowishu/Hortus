@@ -422,3 +422,83 @@ final class NoteDocument {
         onMetadataChange?()
     }
 }
+
+extension NoteDocument {
+    /// 阅读和源码的 UTF-16 坐标不同。切回时优先保留仍可见的插入点，滚出视口后才按阅读位置定位。
+    func captureReadingAnchor(from view: DiagramTextView) {
+        guard let coordinator = view.readingCoordinator else {
+            if view.editingCoordinator?.isReadOnlySource == true {
+                captureSourceSurfaceAnchor(from: view)
+            }
+            return
+        }
+        if let pending = coordinator.pendingRevealLocation {
+            sourceAnchor = pending
+            sourceAnchorViewportOffset = coordinator.pendingRevealOffset ?? sourceAnchorViewportOffset
+            return
+        }
+        guard coordinator.model != nil else { return }
+        let selected = view.selectedRange()
+        var position: Int?
+        var mapped: Int?
+        if (0...view.sourceUTF16Length).contains(selected.location),
+           view.viewportOffsetForCharacter(at: selected.location) != nil {
+            position = selected.location
+            // 多个 Markdown 源码位置可能投影到同一个显示字符，原光标未移动时避免反向映射丢失精度。
+            if selected.length == 0, (0...coordinator.sourceLength).contains(sourceAnchor),
+               coordinator.displayPosition(source: sourceAnchor) == selected.location {
+                mapped = sourceAnchor
+            } else {
+                mapped = coordinator.sourcePosition(at: selected.location)
+            }
+        }
+        if mapped == nil {
+            if coordinator.atDocumentBottom() {
+                mapped = coordinator.sourceLength
+                position = nil
+            } else if let visible = coordinator.visibleInsertionPosition() {
+                position = visible
+                mapped = coordinator.sourcePosition(at: visible)
+            }
+        }
+        guard let mapped else { return }
+        sourceAnchor = mapped
+        sourceSelectionLength = 0
+        sourceAnchorViewportOffset = position.flatMap { view.viewportOffsetForCharacter(at: $0) }
+        #if DEBUG && HORTUS_DEBUG_INSPECTION
+        if AnchorInspection.isActive {
+            var details = AnchorInspection.snapshot(view, document: self)
+            details["sample_position"] = position ?? NSNotFound
+            details["selected_location"] = selected.location
+            details["selected_length"] = selected.length
+            details["mapped_source"] = mapped
+            details["at_bottom"] = coordinator.atDocumentBottom()
+            AnchorInspection.record("toggle_reading_anchor", details)
+        }
+        #endif
+    }
+
+    func captureSourceSurfaceAnchor(from view: DiagramTextView) {
+        if let coordinator = view.editingCoordinator, coordinator.hasPendingInitialAnchor {
+            if let pending = coordinator.pendingInitialAnchorLocation { sourceAnchor = pending }
+            sourceAnchorViewportOffset = coordinator.pendingInitialAnchorOffset ?? sourceAnchorViewportOffset
+            return
+        }
+        let location = view.selectedRange().location
+        guard (0...view.sourceUTF16Length).contains(location),
+              view.sourceUTF16Length > 0 || text.isEmpty else { return }
+        if let offset = view.viewportOffsetForCharacter(at: location) {
+            sourceAnchor = location
+            sourceAnchorViewportOffset = offset
+        } else if let visible = view.visibleViewportAnchor() {
+            sourceAnchor = visible.location
+            sourceAnchorViewportOffset = visible.offset
+        } else if let offset = view.viewportOffsetForCharacter(at: 0) {
+            sourceAnchor = 0
+            sourceAnchorViewportOffset = offset
+        } else {
+            sourceAnchor = location
+        }
+        sourceSelectionLength = 0
+    }
+}

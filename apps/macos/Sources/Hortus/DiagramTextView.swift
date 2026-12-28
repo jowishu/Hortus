@@ -1875,13 +1875,14 @@ struct NoteText: NSViewRepresentable {
 
 /// 每个段落始终使用同一种片段；切换显示或改变宽度时只更新几何，不重建源码段落。
 final class NoteLayoutFragment: NSTextLayoutFragment {
+    var normalizesReadingExtraLine = false
     var extraLineHeight: CGFloat = 22
     private var extraLine: SourceEmptyLine?
     override var textLineFragments: [NSTextLineFragment] {
         let lines = super.textLineFragments
-        guard let last = lines.last, last.characterRange.length == 0 else { return lines }
-        // AppKit 首次把光标移到文末时，会把同高空行的上方行距移进其高度。
-        // 统一这个合成行的度量，源码行和插入位置都不随选择改变。
+        // 编辑时 TextKit 依靠原生末行的对象身份移除合成空行。替换它会让每次输入、删除
+        // 都残留一行高度。仅在只读视图统一末行度量，避免选择文末时行距变化。
+        guard normalizesReadingExtraLine, let last = lines.last, last.characterRange.length == 0 else { return lines }
         if extraLine?.source !== last || extraLine?.height != extraLineHeight {
             extraLine = SourceEmptyLine(source: last, height: extraLineHeight)
         }
@@ -4510,6 +4511,7 @@ final class DiagramTextView: NSTextView {
         let extraSpacing: CGFloat = (isPlainTextDocument || sourceMode)
             ? PlainTextStyling.paragraphStyle(fontSize: bodyFontSize).lineSpacing
             : MacTypography.bodyLineSpacing(fontSize: Double(lineFont.pointSize))
+        fragment.normalizesReadingExtraLine = isReading
         fragment.extraLineHeight = ceil(lineFont.ascender - lineFont.descender + lineFont.leading) + extraSpacing
         fragment.sourceMask = 0
         fragment.headingLevel = 0

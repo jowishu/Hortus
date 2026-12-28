@@ -179,6 +179,53 @@ struct EditingTests {
         await reading.close()
     }
 
+    @Test func typingOnFinalEmptyLineDoesNotAccumulateExtraLines() async throws {
+        let fence = "```sh\necho hello\n```\n"
+        for source in ["正文\n", fence, fence + "\n"] {
+            let fixture = try Fixture(source)
+            let view = fixture.view
+            view.minimumDocumentHeightForTesting = 0
+            try await fixture.ready()
+            let end = NSRange(location: source.utf16.count, length: 0)
+            let implicit = NSRange(location: NSNotFound, length: 0)
+            view.setSelectedRange(end)
+            fixture.layoutHost()
+            let scrollY = fixture.scroll.contentView.bounds.minY
+            var inputY: CGFloat?
+            let manager = try #require(view.textLayoutManager)
+            let content = try #require(manager.textContentManager)
+
+            for text in ["其", "a", "其", "b"] {
+                if text == "其" {
+                    view.setMarkedText("qi", selectedRange: NSRange(location: 2, length: 0), replacementRange: implicit)
+                    #expect(view.hasMarkedText())
+                }
+                view.insertText(text, replacementRange: implicit)
+                try await fixture.ready()
+                #expect(view.string == source + text)
+                let caret = view.firstRect(forCharacterRange: view.selectedRange(), actualRange: nil)
+                #expect(caret.height > 0)
+                if let inputY {
+                    #expect(abs(caret.minY - inputY) <= 1)
+                } else {
+                    inputY = caret.minY
+                }
+
+                view.deleteBackward(nil)
+                try await fixture.ready()
+                #expect(view.selectedRange() == end)
+                #expect(view.string == source)
+                #expect(abs(fixture.scroll.contentView.bounds.minY - scrollY) <= 1)
+                let newline = try #require(content.location(content.documentRange.endLocation, offsetBy: -1))
+                let fragment = try #require(manager.textLayoutFragment(for: newline))
+                let emptyLines = fragment.textLineFragments.filter { $0.characterRange.length == 0 }
+                #expect(emptyLines.count == 1)
+            }
+            #expect(try await fixture.text() == source)
+            await fixture.close()
+        }
+    }
+
     @Test func scrollPastEndKeepsLastLineNearCenterWhileTyping() async throws {
         let source = (0..<100).map { "正文第\($0)行" }.joined(separator: "\n")
         let fixture = try Fixture(source)

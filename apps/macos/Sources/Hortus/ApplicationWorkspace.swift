@@ -374,7 +374,7 @@ final class ApplicationWorkspace {
         )
         inspectionLaunch = Self.isAutomatedInspectionLaunch(arguments: args)
         if let arg = args.first(where: { $0.hasPrefix("--vault=") }) {
-            _ = await openNow(String(arg.dropFirst("--vault=".count)), source: initial.workspace)
+            _ = try? await openNow(String(arg.dropFirst("--vault=".count)), source: initial.workspace)
         } else if !args.contains("--empty") {
             let restoredSession: SessionState?
             do {
@@ -394,7 +394,7 @@ final class ApplicationWorkspace {
                 // An open window can be restored even after its recent entry was cleared.
                 recentSuppressedRoots.formUnion(Set(windows.map(\.path)).subtracting(session.recent.map(\.path)))
                 for (index, window) in windows.enumerated() {
-                    _ = await openNow(window.path, source: index == 0 ? initial.workspace : nil, restoring: window)
+                    _ = try? await openNow(window.path, source: index == 0 ? initial.workspace : nil, restoring: window)
                 }
             }
         }
@@ -454,19 +454,97 @@ final class ApplicationWorkspace {
         #endif
     }
 
+    /// 在打开队列中选定宿主。设置面板等辅助窗口不参与替换。
+    enum OpenHost {
+        case folder(VaultWindowController)
+        case file(StandaloneWindowController)
+    }
+
+    func currentOpenHost(source: Workspace? = nil) -> OpenHost? {
+        if let source, let record = records.first(where: { $0.workspace === source }),
+           let shell = vaultWindowControllers[record.id] {
+            return .folder(shell)
+        }
+        if let file = activeStandalone {
+            return standaloneWindowControllers[file.id].map(OpenHost.file)
+        }
+        guard let active else { return nil }
+        return vaultWindowControllers[active.id].map(OpenHost.folder)
+    }
+
+    /// 目标已验证后才提交旧文档。文件夹间切换直接复用工作区，跨模式切换只交接原生窗口。
+    func prepareOpen(_ host: OpenHost?, openingFolder: Bool) async throws -> NSWindow? {
+        let shell: NSWindowController
+        switch host {
+        case nil:
+            return nil
+        case .folder(let controller):
+            let record = controller.record
+            guard vaultWindowControllers[record.id] === controller, !record.closing,
+                  !record.workspace.releasing else { throw CancellationError() }
+            record.closing = true
+            defer { record.closing = false }
+            guard confirmActiveTasks(record.workspace.activeTasks, action: .close, host: record.workspace),
+                  await record.workspace.prepareDocumentsForClose() == .ready else { throw CancellationError() }
+            await detach(record.workspace)
+            if openingFolder { return nil }
+            controller.unmountOverlays()
+            unregister(controller)
+            if records.count > 1 { removeRecord(record) }
+            shell = controller
+        case .file(let controller):
+            let file = controller.documentController
+            guard standaloneWindowControllers[file.id] === controller, !file.closing else {
+                throw CancellationError()
+            }
+            file.closing = true
+            guard await file.prepareDocumentForClose() == .ready else {
+                file.closing = false
+                throw CancellationError()
+            }
+            await finalizeStandaloneClose(file, keepingWindow: true)
+            shell = controller
+        }
+        guard let window = shell.window else { throw CancellationError() }
+        window.delegate = nil
+        window.makeFirstResponder(nil)
+        window.toolbar = nil
+        window.contentViewController = nil
+        window.representedURL = nil
+        window.subtitle = ""
+        window.isDocumentEdited = false
+        shell.window = nil
+        return window
+    }
+
     /// 所有打开请求串行化，规范化路径在创建句柄前去重，返回 root 后再确认。
     func openFolder(_ path: String, source: Workspace? = nil) async {
         _ = await openFolderReturningRecord(path, source: source)
     }
 
     @discardableResult
-    func openFolderReturningRecord(_ path: String, source: Workspace? = nil) async -> WindowRecord? {
+    func openFolderReturningRecord(
+        _ path: String, source: Workspace? = nil, promoting file: StandaloneDocumentController? = nil
+    ) async -> WindowRecord? {
         let previous = opening
         var opened: WindowRecord?
         let task = Task { [weak self] in
             await previous?.value
             guard let self else { return }
-            opened = await self.openFolderInOpenQueue(path, source: source)
+            do {
+                let host: OpenHost?
+                if let file {
+                    guard let controller = self.standaloneWindowControllers[file.id] else { return }
+                    host = .file(controller)
+                } else {
+                    host = self.currentOpenHost(source: source)
+                }
+                opened = try await self.openFolderInOpenQueue(path, replacing: host, source: source)
+            } catch is CancellationError {
+                return
+            } catch {
+                self.presentOpenFailures([(path, L10n.error(error))])
+            }
         }
         opening = task
         await task.value
@@ -475,11 +553,14 @@ final class ApplicationWorkspace {
 
     /// 供已处于 `opening` 串行队列中的 `OpenRouter` 调用，避免嵌套 await `opening` 死锁。
     @discardableResult
-    func openFolderInOpenQueue(_ path: String, source: Workspace? = nil) async -> WindowRecord? {
+    func openFolderInOpenQueue(
+        _ path: String, replacing host: OpenHost?, source: Workspace? = nil
+    ) async throws -> WindowRecord? {
         await bootstrapCoreIfNeeded()
-        // 打开或激活另一窗口前完成原窗口的失焦保存，正文仍由原窗口持有。
-        await source?.saveAllDocuments()
-        return await openNow(path, source: source)
+        if case .folder(let controller) = host {
+            return try await openNow(path, source: controller.record.workspace, replacing: host)
+        }
+        return try await openNow(path, source: host == nil ? source : nil, replacing: host)
     }
 
     /// 统一路由入口：Finder、命令行、「打开文件…」与冲突副本全部串行经由 `OpenRouter`。
@@ -551,7 +632,9 @@ final class ApplicationWorkspace {
         alert.runModal()
     }
 
-    private func openNow(_ path: String, source: Workspace?, restoring state: WindowState? = nil) async -> WindowRecord? {
+    private func openNow(
+        _ path: String, source: Workspace?, restoring state: WindowState? = nil, replacing host: OpenHost? = nil
+    ) async throws -> WindowRecord? {
         guard let core else { return nil }
         do {
             let canonical = try await Task.detached {
@@ -582,6 +665,16 @@ final class ApplicationWorkspace {
                 reopenFolder(existing, root: context.root)
                 return existing
             }
+            let transferred: NSWindow?
+            do {
+                transferred = try await prepareOpen(host, openingFolder: true)
+            } catch {
+                if context.windowCount == 0 {
+                    contexts.removeValue(forKey: context.root)
+                    await context.close()
+                }
+                throw error
+            }
             isFolderSessionActive = true
             await recoverAgentSessionsIfNeeded()
             let record: WindowRecord
@@ -589,7 +682,8 @@ final class ApplicationWorkspace {
             if let source, source.root == nil, let empty = records.first(where: { $0.workspace === source }) {
                 record = empty
                 reused = true
-            } else if source == nil, state == nil, initial.workspace.root == nil {
+            } else if source == nil, state == nil, initial.workspace.root == nil,
+                      initial.window == nil, !initial.closing {
                 record = initial
                 reused = true
             } else {
@@ -624,21 +718,23 @@ final class ApplicationWorkspace {
             record.lastVisible = visibility(record)
             await record.workspace.attach(context, state: saved)
             if state == nil { recentSuppressedRoots.remove(context.root) }
-            if record.window == nil {
+            if let transferred {
+                vaultWindowControllers[record.id] = VaultWindowController(
+                    application: self, record: record, reusing: transferred
+                )
+                activate(record)
+            } else if record.window == nil {
                 if presentsVaultWindows { presentVault(record) }
             } else {
-                restoreFrame(record)
+                if state != nil { restoreFrame(record) }
                 activate(record)
             }
             remember(record)
             scheduleSessionSave()
             return record
         } catch {
+            if host != nil || (state == nil && source == nil) { throw error }
             // 每个失败库有自己的可见错误，后续有效窗口仍可恢复。
-            if !isFolderSessionActive && source == nil && state == nil {
-                presentOpenFailures([(path, L10n.error(error))])
-                return nil
-            }
             let target = source.flatMap { source in records.first { $0.workspace === source } } ?? {
                 let record = WindowRecord(layout: makeLayout(), userDefaults: userDefaults)
                 configure(record); records.append(record)
@@ -690,13 +786,13 @@ final class ApplicationWorkspace {
         }
     }
 
-    func registerStandaloneController(_ controller: StandaloneDocumentController) {
+    func registerStandaloneController(_ controller: StandaloneDocumentController, reusing window: NSWindow? = nil) {
         guard standaloneWindowControllers[controller.id] == nil else { return }
         standaloneRecords.append(controller)
         keyStandaloneID = controller.id
-        let windowController = StandaloneWindowController(application: self, documentController: controller)
+        let windowController = StandaloneWindowController(application: self, documentController: controller, reusing: window)
         standaloneWindowControllers[controller.id] = windowController
-        windowController.show()
+        windowController.show(cascade: window == nil)
     }
 
     func unregisterStandaloneWindowController(_ windowController: StandaloneWindowController) {
@@ -1117,6 +1213,12 @@ final class ApplicationWorkspace {
         }
     }
 
+    private func removeRecord(_ record: WindowRecord) {
+        records.removeAll { $0 === record }
+        if initial === record, let survivor = records.first { initial = survivor }
+        if activeID == record.id { activeID = records.first?.id }
+    }
+
     func requestClose(_ record: WindowRecord) {
         guard !record.closing else { return }
         record.closing = true
@@ -1144,9 +1246,7 @@ final class ApplicationWorkspace {
                     self.activateStandalone(standalone)
                 }
             } else {
-                self.records.removeAll { $0 === record }
-                if self.initial === record, let survivor = self.records.first { self.initial = survivor }
-                if self.activeID == record.id { self.activeID = self.records.first?.id }
+                self.removeRecord(record)
             }
             await self.persistSession()
         }
@@ -1171,16 +1271,18 @@ final class ApplicationWorkspace {
         await finalizeStandaloneClose(controller)
     }
 
-    private func finalizeStandaloneClose(_ controller: StandaloneDocumentController) async {
+    private func finalizeStandaloneClose(
+        _ controller: StandaloneDocumentController, keepingWindow: Bool = false
+    ) async {
         controller.detaching = true
         controller.focusSession = nil
         controller.document.stopForShutdown()
         await controller.stopWatchingAndWait()
         standaloneRecords.removeAll { $0 === controller }
         if let windowController = standaloneWindowControllers[controller.id] {
-            windowController.window?.close()
+            if !keepingWindow { windowController.window?.close() }
             unregisterStandaloneWindowController(windowController)
-        } else {
+        } else if !keepingWindow {
             controller.window?.close()
         }
         controller.focusGuard = nil

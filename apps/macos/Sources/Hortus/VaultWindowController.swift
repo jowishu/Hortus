@@ -3,6 +3,7 @@ import SwiftUI
 
 @MainActor
 final class VaultWindowController: NSWindowController, NSWindowDelegate {
+    private static let minimumSize = NSSize(width: 900, height: 560)
     private weak var application: ApplicationWorkspace?
     let record: WindowRecord
     let splitController: VaultSplitViewController
@@ -17,13 +18,13 @@ final class VaultWindowController: NSWindowController, NSWindowDelegate {
         _ = record.layout.dragging
     }, sync: { [weak self] in self?.refreshWindow() })
 
-    init(application: ApplicationWorkspace, record: WindowRecord) {
+    init(application: ApplicationWorkspace, record: WindowRecord, reusing existing: NSWindow? = nil) {
         self.application = application
         self.record = record
         splitController = VaultSplitViewController(application: application, record: record)
         quickOpen = NSHostingView(rootView: AnyView(QuickOpenOverlay().environment(record.workspace)))
         edgeDropZones = NSHostingView(rootView: AnyView(EdgeDropZones().environment(record.layout)))
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1320, height: 840),
+        let window = existing ?? NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1320, height: 840),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
         super.init(window: window)
@@ -35,14 +36,20 @@ final class VaultWindowController: NSWindowController, NSWindowDelegate {
         window.titleVisibility = .hidden
         window.title = record.workspace.title
         InspectionWindowPolicy.prepareWindow(window)
-        window.center()
         record.window = window
-        application.restoreFrame(record)
-        let frame = window.frame
+        if existing == nil {
+            window.center()
+            application.restoreFrame(record)
+        }
+        var frame = window.frame
+        if existing != nil, !window.styleMask.contains(.fullScreen) {
+            frame.size.width = max(frame.width, Self.minimumSize.width)
+            frame.size.height = max(frame.height, Self.minimumSize.height)
+        }
         splitController.view.frame = NSRect(origin: .zero, size: frame.size)
         window.contentViewController = splitController
         splitController.toolbarController?.attach(to: window)
-        window.setFrame(frame, display: false)
+        if !window.styleMask.contains(.fullScreen) { window.setFrame(frame, display: false) }
         updateMinimumFrameSize()
         window.delegate = self
         record.focusGuard = ToolbarFocusGuard(window: window, mode: .mainWindow)
@@ -70,8 +77,13 @@ final class VaultWindowController: NSWindowController, NSWindowDelegate {
         ])
     }
 
+    func unmountOverlays() {
+        quickOpen.removeFromSuperview()
+        edgeDropZones.removeFromSuperview()
+    }
+
     func updateMinimumFrameSize() {
-        window?.applyUnifiedToolbarMinSize(NSSize(width: 900, height: 560))
+        window?.applyUnifiedToolbarMinSize(Self.minimumSize)
     }
 
     private func refreshWindow() {

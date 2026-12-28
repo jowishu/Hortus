@@ -23,7 +23,10 @@ final class StandaloneWindowController: NSWindowController, NSWindowDelegate {
         _ = application?.showToolbarLabels
     }, sync: { [weak self] in self?.synchronize() })
 
-    init(application: ApplicationWorkspace, documentController: StandaloneDocumentController) {
+    init(
+        application: ApplicationWorkspace, documentController: StandaloneDocumentController,
+        reusing existing: NSWindow? = nil
+    ) {
         self.application = application
         self.documentController = documentController
         splitController = StandaloneSplitViewController(controller: documentController)
@@ -32,7 +35,7 @@ final class StandaloneWindowController: NSWindowController, NSWindowDelegate {
             width: StandaloneToolbarLayout.defaultWindowWidth,
             height: StandaloneToolbarLayout.defaultWindowHeight
         ))
-        let window = NSWindow(contentRect: frame,
+        let window = existing ?? NSWindow(contentRect: frame,
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                               backing: .buffered, defer: false)
         super.init(window: window)
@@ -45,12 +48,12 @@ final class StandaloneWindowController: NSWindowController, NSWindowDelegate {
         window.title = documentController.displayFileName
         window.subtitle = documentController.shortenedParentDirectory
         InspectionWindowPolicy.prepareWindow(window)
-        window.center()
+        if existing == nil { window.center() }
         let initialFrame = window.frame
-        splitController.view.frame = NSRect(origin: .zero, size: frame.size)
+        splitController.view.frame = NSRect(origin: .zero, size: initialFrame.size)
         window.contentViewController = splitController
         toolbarController.attach(to: window)
-        window.setFrame(initialFrame, display: false)
+        if !window.styleMask.contains(.fullScreen) { window.setFrame(initialFrame, display: false) }
         updateMinimumFrameSize()
         window.delegate = self
         documentController.bindWindow(window)
@@ -69,9 +72,9 @@ final class StandaloneWindowController: NSWindowController, NSWindowDelegate {
         ))
     }
 
-    func show() {
+    func show(cascade: Bool = true) {
         guard let window else { return }
-        if let application, let index = application.standaloneRecords.firstIndex(where: { $0 === documentController }), index > 0 {
+        if cascade, let application, let index = application.standaloneRecords.firstIndex(where: { $0 === documentController }), index > 0 {
             let offset = index * 24
             window.cascadeTopLeft(from: NSPoint(x: 72 + offset,
                                                 y: Int(NSScreen.main?.visibleFrame.maxY ?? 900) - 40 - offset))

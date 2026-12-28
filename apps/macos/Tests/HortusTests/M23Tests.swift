@@ -190,41 +190,31 @@ struct M23Tests {
         try await settle { vaultARecord.workspace.tabs.contains(where: { $0.path == "sub/note.md" && !$0.loading }) }
         #expect(vaultARecord.workspace.selected == "sub/note.md")
 
-        // 2. 路由 vault_a/.hidden.md、vault_a/.obsidian/app.json、库外 other/doc.md → 各自新建独立轻量窗
+        // 多个独立目标顺序复用一个窗口，最后显示最后一个成功打开的文件。
         let route2 = await application.openExternalURLs([hiddenInVault, hiddenDirJSON, externalDoc])
         #expect(route2.count == 3)
         for outcome in route2 {
-            if case .openedStandaloneWindow = outcome {
-                continue
+            guard case .openedStandaloneWindow = outcome else {
+                Issue.record("无法打开文件 \(outcome)")
+                return
             }
-            Issue.record("隐藏文件与库外文件必须各自打开独立轻量窗，实际：\(outcome)")
         }
-        #expect(application.standaloneRecords.count == 3)
-        guard case let .openedStandaloneWindow(docControllerID) = route2[2] else {
-            Issue.record("未获得 other/doc.md 的轻量窗 ID")
-            return
-        }
+        #expect(application.standaloneRecords.count == 1)
+        let external = try #require(application.activeStandalone)
+        let window = try #require(external.window)
+        #expect(external.displayFileName == externalDoc.lastPathComponent)
 
-        // 3. 再次路由同一文件（含经符号链接）→ 激活已有轻量窗，不重复建窗
         let route3Direct = await application.openExternalURLs([externalDoc])
         let route3Symlink = await application.openExternalURLs([externalAlias])
-        #expect(route3Direct == [.activatedStandaloneWindow(controllerID: docControllerID)])
-        #expect(route3Symlink == [.activatedStandaloneWindow(controllerID: docControllerID)])
-        #expect(application.standaloneRecords.count == 3)
-
-        // 4. 一次路由 2 个库外文件 → 开 2 个独立轻量窗
+        #expect(route3Direct == [.activatedStandaloneWindow(controllerID: external.id)])
+        #expect(route3Symlink == route3Direct)
         let route4 = await application.openExternalURLs([extraOne, extraTwo])
         #expect(route4.count == 2)
-        if case let .openedStandaloneWindow(id1) = route4[0],
-           case let .openedStandaloneWindow(id2) = route4[1] {
-            #expect(id1 != id2)
-        } else {
-            Issue.record("一次路由 2 个库外文件必须打开 2 个独立轻量窗")
-        }
-        #expect(application.standaloneRecords.count == 5)
+        #expect(application.standaloneRecords.count == 1)
+        #expect(application.activeStandalone?.window === window)
+        #expect(application.activeStandalone?.displayFileName == extraTwo.lastPathComponent)
 
         // 5. 路由目录走文件夹模式；不支持后缀 / 超 4 MB / 不存在 → 给出克制本地化提示且不建新窗
-        let countBefore = application.standaloneRecords.count
         let routeDir = await application.openExternalURLs([vaultB])
         if case .openedFolderWindow = routeDir.first {
             // ok
@@ -240,7 +230,8 @@ struct M23Tests {
                 Issue.record("非法目标必须失败并提示，实际：\(outcome)")
             }
         }
-        #expect(application.standaloneRecords.count == countBefore)
+        #expect(application.standaloneRecords.isEmpty)
+        #expect(application.existingFolderWindow(matchingDirectory: vaultB.path)?.window === window)
         #expect(recordedAlerts.count == 1)
         #expect(recordedAlerts[0].count == 3)
 
@@ -348,8 +339,10 @@ struct M23Tests {
         }
 
         let application = try await fixture.makeApplication()
-        let outcomes = await application.openExternalURLs([mdFile, mmdFile, hiddenToml, dotJson, symlinkMD, readOnlyFile])
-        #expect(outcomes.count == 6)
+        // 为跨文档隔离测试分别构造独立宿主。
+        for file in [mdFile, mmdFile, hiddenToml, dotJson, symlinkMD, readOnlyFile] {
+            _ = await OpenRouter.routeSingle(path: file.path, in: application, replacing: nil)
+        }
         #expect(application.standaloneRecords.count == 6)
 
         // 所有 6 类文件均默认进入编辑态
@@ -465,7 +458,9 @@ struct M23Tests {
         folderRecord.workspace.tabs = [NoteTab(path: "a.md", loading: false)]
         folderRecord.workspace.selected = "a.md"
 
-        _ = await application.openExternalURLs([externalMD, externalTOML])
+        for file in [externalMD, externalTOML] {
+            _ = await OpenRouter.routeSingle(path: file.path, in: application, replacing: nil)
+        }
         #expect(application.standaloneRecords.count == 2)
         let mdStandalone = application.standaloneRecords[0]
         let tomlStandalone = application.standaloneRecords[1]
@@ -614,17 +609,20 @@ struct M23Tests {
             #expect(controller.document.text.contains("# External V2"))
             #expect(controller.externalChangeCount > baselineExternalChanges)
 
-            // 有未保存修改时外部覆写 → 进入冲突状态，ConflictCopy 经 OpenRouter 路由开新轻量窗
+            // 有未保存修改时外部覆写 → 进入冲突状态，ConflictCopy 经 OpenRouter 在原窗口显示副本
             controller.document.edited(range: NSRange(location: 0, length: 0), replacement: "Local dirty\n")
             #expect(controller.document.dirty)
             try Data("# External V3 Conflict\n".utf8).write(to: watched, options: .atomic)
             try await settle(timeoutMs: 2500) { controller.document.issue == .conflict }
             #expect(controller.document.issue == .conflict)
 
+            let window = try #require(controller.window)
             await controller.document.saveNow(.conflictCopy)
-            try await settle(timeoutMs: 3000) { application.standaloneRecords.count == 2 }
-            #expect(application.standaloneRecords.count == 2)
-            weakSecond = application.standaloneRecords[1]
+            try await settle(timeoutMs: 3000) { application.activeStandalone !== controller }
+            #expect(application.standaloneRecords.count == 1)
+            #expect(application.activeStandalone?.window === window)
+            #expect(!controller.hasActiveWatcher)
+            weakSecond = application.standaloneRecords.first
 
             // 关闭全部轻量窗后监听线程完全停止且控制器可释放（无强引用循环）
             for item in Array(application.standaloneRecords) {
@@ -736,7 +734,7 @@ struct M23Tests {
         await fixture.shutdown(mixedApp)
     }
 
-    @Test func openContainingFolderPromotesNormalAndKeepsDirtyHiddenFileUnlocked() async throws {
+    @Test func openContainingFolderSavesNormalAndHiddenFilesBeforeSwitching() async throws {
         let fixture = try M23Fixture()
         defer { fixture.cleanup() }
 
@@ -764,7 +762,7 @@ struct M23Tests {
         try await settle { folderRecord.workspace.tabs.contains(where: { $0.path == "readme.md" && !$0.loading }) }
         #expect(folderRecord.workspace.selected == "readme.md")
 
-        // 2. 隐藏脏文件升格：落盘 → 打开/激活所在文件夹 → 提示并保留原轻量窗 → 解除锁定仍可继续编辑保存
+        // 隐藏文件无法在目录树中选中，也要先保存，再在同一窗口显示文件夹。
         _ = await application.openExternalURLs([hiddenFile])
         let hiddenController = try #require(application.standaloneRecords.first)
         hiddenController.document.edited(
@@ -773,27 +771,102 @@ struct M23Tests {
         )
         #expect(hiddenController.document.dirty)
 
+        let originalWindow = try #require(hiddenController.window)
         let promotedHidden = await hiddenController.openContainingFolder()
         #expect(promotedHidden)
         #expect(try String(contentsOf: hiddenFile, encoding: .utf8).contains("First hidden edit."))
-        #expect(application.standaloneRecords.contains(where: { $0 === hiddenController }))
-        #expect(hiddenController.noticeMessage != nil)
-        #expect(!hiddenController.closing)
-        #expect(!hiddenController.preparingClose)
-
-        // 验证编辑器绝未锁死：继续编辑并落盘成功
-        hiddenController.document.edited(
-            range: NSRange(location: hiddenController.document.text.utf16.count, length: 0),
-            replacement: "Second hidden edit.\n"
-        )
-        #expect(hiddenController.document.dirty)
-        await hiddenController.saveAllDocuments()
-        #expect(!hiddenController.document.dirty)
-        let savedHidden = try String(contentsOf: hiddenFile, encoding: .utf8)
-        #expect(savedHidden.contains("First hidden edit."))
-        #expect(savedHidden.contains("Second hidden edit."))
+        #expect(application.standaloneRecords.isEmpty)
+        #expect(application.active?.window === originalWindow)
+        #expect(application.active?.workspace.root == StandalonePathFormatting.realPath(for: dir.path))
+        #expect(!hiddenController.hasActiveWatcher)
 
         await fixture.shutdown(application)
+    }
+
+    @Test func replacingWindowKeepsFrameAndSavesBeforeChangingModes() async throws {
+        TestWindowSupport.ensureBackgroundHost()
+        let fixture = try M23Fixture()
+        defer { fixture.cleanup() }
+        let app = try await fixture.makeApplication()
+        app.presentsVaultWindows = true
+        app.presentVault(app.initial)
+        let window = try #require(app.initial.window)
+        let frame = window.frame
+        let note = try fixture.writeFile("first/note.md", "first")
+        let second = try fixture.makeDirectory("second")
+        let loose = try fixture.writeFile("loose/edit.md", "loose")
+        let other = try fixture.writeFile("other/text.txt", "other")
+        await app.openFolder(note.deletingLastPathComponent().path)
+        #expect(app.active?.window === window)
+        await app.openExternalURLs([note])
+        let ws = app.initial.workspace
+        try await settle { ws.current?.document != nil }
+        let doc = try #require(ws.current?.document)
+        doc.edited(range: NSRange(location: 0, length: 0), replacement: "saved ")
+        await ws.openFolder(second.path)
+        #expect(try String(contentsOf: note, encoding: .utf8) == "saved first")
+        #expect(app.active?.window === window)
+        #expect(ws.root == StandalonePathFormatting.realPath(for: second.path))
+        #expect(app.contexts.count == 1)
+        #expect(app.snapshot().windows?.count == 1)
+        await app.openExternalURLs([loose])
+        let file = try #require(app.activeStandalone)
+        #expect(file.window === window)
+        #expect(app.vaultWindowControllers.isEmpty)
+        #expect(app.contexts.isEmpty)
+        #expect(window.delegate is StandaloneWindowController)
+        #expect(window.frame == frame)
+        file.document.edited(range: NSRange(location: 0, length: 0), replacement: "saved ")
+        let missing = fixture.directory.appendingPathComponent("missing.md")
+        if case .failed = await app.openExternalPath(missing.path, presentAlerts: false) {} else {
+            Issue.record("缺失目标应返回错误")
+        }
+        #expect(app.activeStandalone === file)
+        #expect(file.document.dirty)
+        await app.openExternalURLs([other])
+        #expect(try String(contentsOf: loose, encoding: .utf8) == "saved loose")
+        #expect(!file.hasActiveWatcher)
+        #expect(app.activeStandalone?.window === window)
+        #expect(window.title == other.lastPathComponent)
+        await app.openExternalURLs([note.deletingLastPathComponent()])
+        #expect(app.active?.window === window)
+        #expect(window.windowController === app.vaultWindowControllers[app.initial.id])
+        #expect(window.delegate is VaultWindowController)
+        #expect(window.representedURL == nil)
+        #expect(window.frame == frame)
+        #expect(app.standaloneRecords.isEmpty)
+        #expect(app.vaultWindowControllers.count == 1)
+        try await settle { ws.current?.document != nil }
+        #expect(ws.selected == "note.md")
+        await fixture.shutdown(app)
+    }
+
+    @Test func cancelledReplacementKeepsUnsavedNoteAndReleasesNewFolder() async throws {
+        TestWindowSupport.ensureBackgroundHost()
+        let fixture = try CloseTests.Fixture()
+        defer { fixture.cleanup() }
+        let app = ApplicationWorkspace()
+        app.presentsVaultWindows = true
+        await app.start(arguments: ["--vault=" + fixture.vault.path], core: fixture.core)
+        let window = try #require(app.initial.window)
+        let ws = app.initial.workspace
+        ws.tabs = [NoteTab(path: "note.md", document: fixture.document, loading: false)]
+        ws.selected = "note.md"
+        fixture.document.edited(range: NSRange(location: 0, length: 0), replacement: "unsaved")
+        fixture.makeUnwritable()
+        ws.promptUnsaved = { _, _ in .cancel }
+        let target = fixture.vault.deletingLastPathComponent().appendingPathComponent("target")
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
+        let results = await app.openExternalURLs([target], presentAlerts: false)
+        #expect(results == [.cancelled])
+        #expect(app.initial.window === window)
+        #expect(app.contexts.count == 1)
+        #expect(ws.current?.document === fixture.document)
+        #expect(fixture.document.dirty)
+        #expect(!fixture.document.isClosingTab)
+        #expect(!app.initial.closing)
+        fixture.makeWritable()
+        await withCheckedContinuation { done in app.beginShutdownCleanup { done.resume() } }
     }
 
     @Test func closingLastFolderSavesNotesAndAllowsExplicitQuitWithoutWindows() async throws {
@@ -856,30 +929,25 @@ struct M23Tests {
         ) { _ in
             MainActor.assumeIsolated {
                 closeCounter.count += 1
-                #expect(application.standaloneRecords.isEmpty)
-                #expect(application.vaultWindowControllers.count == 1)
-                #expect(folderRecord.window != nil)
-                #expect(folderRecord.window === application.vaultWindowControllers[folderRecord.id]?.window)
-                #expect(folderRecord.workspace.selected == "readme.md")
-                #expect(!delegate.applicationShouldTerminateAfterLastWindowClosed(sender))
             }
         }
         #expect(await controller.openContainingFolder())
         NotificationCenter.default.removeObserver(closeObserver)
-        #expect(closeCounter.count == 1)
-        #expect(!standaloneWindow.isVisible)
+        #expect(closeCounter.count == 0)
+        #expect(application.standaloneRecords.isEmpty)
+        #expect(folderRecord.window === standaloneWindow)
+        #expect(standaloneWindow.isVisible)
 
         #expect(folderRecord.window?.delegate is VaultWindowController)
         try await settle { folderRecord.workspace.current?.document != nil }
         #expect(folderRecord.workspace.current?.document != nil)
         #expect(folderRecord.workspace.selected == "readme.md")
 
-        // 先关闭主窗，再关闭最后一个轻量窗。
+        // 同一窗口切换回单文件，再关闭最后一个窗口。
         await application.openExternalURLs([otherNote])
         let otherController = try #require(application.standaloneRecords.first)
         #expect(application.standaloneWindowControllers[otherController.id]?.window != nil)
-        application.requestClose(folderRecord)
-        try await settle { folderRecord.window == nil }
+        #expect(otherController.window === standaloneWindow)
         #expect(folderRecord.window == nil)
         #expect(application.vaultWindowControllers.isEmpty)
         application.requestCloseStandalone(otherController)

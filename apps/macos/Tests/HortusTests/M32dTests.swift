@@ -59,15 +59,17 @@ struct M32dTests {
         #expect(delegate.applicationDockMenu(NSApp)?.items[0].isEnabled == false)
 
         let folder = try fixture.directory("folder")
+        let window = try #require(app.activeStandalone?.window)
         let record = try #require(await app.openFolderReturningRecord(folder.path))
-        let standalone = try #require(app.standaloneRecords.first)
-        app.becameActiveStandalone(standalone)
+        #expect(record.window === window)
+        #expect(app.standaloneRecords.isEmpty)
         let menu = try #require(delegate.applicationDockMenu(NSApp))
         #expect(menu.items[0].isEnabled)
         let item = try #require(menu.items.last)
         #expect(item.title == "folder")
+        let previousActivation = record.lastUsed
         #expect(NSApp.sendAction(try #require(item.action), to: item.target, from: item))
-        try await settle { app.activeStandalone == nil }
+        try await settle { record.lastUsed > previousActivation }
         #expect(app.active === record)
         record.closing = true
         #expect(delegate.applicationDockMenu(NSApp)?.items[0].isEnabled == false)
@@ -202,10 +204,11 @@ struct M32dTests {
             markdown.deletingLastPathComponent(), markdown, loneMarkdown, loneTOML,
         ].compactMap { StandalonePathFormatting.realPath(for: $0.path) })
 
-        app.becameActiveStandalone(standalone)
-        #expect(await standalone.openContainingFolder())
-        #expect(!app.standaloneRecords.contains { $0 === standalone })
-        #expect(app.records.contains { $0.workspace.root == standalone.parentDir })
+        let currentWindow = try #require(toml.window)
+        #expect(await toml.openContainingFolder())
+        #expect(app.standaloneRecords.isEmpty)
+        #expect(app.active?.window === currentWindow)
+        #expect(app.active?.workspace.root == toml.parentDir)
         await fixture.shutdown(app)
     }
 

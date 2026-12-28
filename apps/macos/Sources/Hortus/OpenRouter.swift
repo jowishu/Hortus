@@ -126,6 +126,7 @@ enum OpenRouteOutcome: Equatable {
     case routedToVaultTab(recordID: String, relativePath: String)
     case activatedStandaloneWindow(controllerID: String)
     case openedStandaloneWindow(controllerID: String)
+    case cancelled
     case failed(path: String, message: String)
 }
 
@@ -144,7 +145,7 @@ final class OpenFilePanelDelegate: NSObject, NSOpenSavePanelDelegate {
 /// 统一打开路由器：Finder 双击 / Dock 拖拽 / CLI 参数 / 「打开文件…」/ 冲突副本共用唯一判定链路。
 @MainActor
 enum OpenRouter {
-    /// 逐一路由传入目标，顺序遵循：目录 → 命中已开文件夹窗转标签 → 命中已开轻量窗激活去重 → 新建独立轻量窗。
+    /// 逐一路由传入目标，顺序遵循：目录 → 命中已开文件夹窗转标签 → 命中已开轻量窗激活去重 → 复用当前窗口显示单文件。
     @discardableResult
     static func route(
         urls: [URL],
@@ -156,8 +157,9 @@ enum OpenRouter {
         var outcomes: [OpenRouteOutcome] = []
         var failures: [(path: String, message: String)] = []
         for url in urls where url.isFileURL {
-            let outcome = await routeSingle(path: url.path, in: application)
+            let outcome = await routeSingle(path: url.path, in: application, replacing: application.currentOpenHost())
             outcomes.append(outcome)
+            if outcome == .cancelled { break }
             if case let .failed(path, message) = outcome {
                 failures.append((path, message))
             }
@@ -173,6 +175,12 @@ enum OpenRouter {
         path rawPath: String,
         in application: ApplicationWorkspace
     ) async -> OpenRouteOutcome {
+        await application.openExternalPath(rawPath, presentAlerts: false)
+    }
+
+    static func routeSingle(
+        path rawPath: String, in application: ApplicationWorkspace, replacing host: ApplicationWorkspace.OpenHost?
+    ) async -> OpenRouteOutcome {
         await application.bootstrapCoreIfNeeded()
         guard let core = application.core else {
             return .failed(path: rawPath, message: L10n.string("Operation failed"))
@@ -186,12 +194,18 @@ enum OpenRouter {
         if FileManager.default.fileExists(atPath: displayPath, isDirectory: &isDirectory),
            isDirectory.boolValue {
             let existed = application.existingFolderWindow(matchingDirectory: displayPath)
-            if let record = await application.openFolderInOpenQueue(displayPath) {
+            do {
+                guard let record = try await application.openFolderInOpenQueue(displayPath, replacing: host) else {
+                    return .failed(path: displayPath, message: L10n.string("Operation failed"))
+                }
                 return existed != nil
                     ? .activatedFolderWindow(recordID: record.id)
                     : .openedFolderWindow(recordID: record.id)
+            } catch is CancellationError {
+                return .cancelled
+            } catch {
+                return .failed(path: displayPath, message: L10n.error(error))
             }
-            return .failed(path: displayPath, message: L10n.string("Operation failed"))
         }
 
         // 2. 文件命中任意已开文件夹窗口的可见合法文件 → 激活该文件夹窗口并打开/聚焦对应标签页。
@@ -213,7 +227,7 @@ enum OpenRouter {
             return .activatedStandaloneWindow(controllerID: existing.id)
         }
 
-        // 4. 在后台打开单文件 Rust 会话（提前校验存在性、后缀、4 MB 上限与权限），成功后再建独立轻量窗。
+        // 4. 在后台打开单文件 Rust 会话（提前校验存在性、后缀、4 MB 上限与权限），成功后再交接窗口。
         let openResult: Result<(DocumentSession, DocumentUpdate, String, String), Error> = await Task.detached {
             Result {
                 let session = try core.openStandaloneDocument(path: displayPath)
@@ -232,6 +246,12 @@ enum OpenRouter {
             if let existing = application.existingStandaloneRecord(displayPath: displayPath, canonicalPath: canonicalPath) {
                 application.activateStandalone(existing)
                 return .activatedStandaloneWindow(controllerID: existing.id)
+            }
+            let window: NSWindow?
+            do {
+                window = try await application.prepareOpen(host, openingFolder: false)
+            } catch {
+                return .cancelled
             }
             let io = DocumentIO(session: session, url: URL(fileURLWithPath: canonicalPath))
             let reading = application.writing.standaloneDefaultView == "reading"
@@ -253,7 +273,7 @@ enum OpenRouter {
                 bodyFont: application.bodyFont,
                 codeFont: application.codeFont
             )
-            application.registerStandaloneController(controller)
+            application.registerStandaloneController(controller, reusing: window)
             return .openedStandaloneWindow(controllerID: controller.id)
         }
     }

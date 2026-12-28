@@ -258,6 +258,7 @@ enum SourceNavigationOutcome: Equatable {
     case openedSystemDefault(path: String)
     case blockedExecutable(reason: String)
     case blockedUnsafeScheme(String)
+    case cancelled
     case failed(String)
 }
 
@@ -547,6 +548,8 @@ enum SourceNavigator {
     ) async -> SourceNavigationOutcome {
         let outcome = await OpenRouter.routeSingle(path: path, in: application)
         switch outcome {
+        case .cancelled:
+            return .cancelled
         case let .routedToVaultTab(recordID, relativePath):
             if let record = application.record(recordID) {
                 if let reveal {

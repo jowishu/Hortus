@@ -675,30 +675,27 @@ final class StandaloneDocumentController: Identifiable {
         return parentDir
     }
 
-    /// 点击「打开所在文件夹」一键升格：
-    /// 1. 先走统一未保存保存/确认闸门（用户取消则中止且解锁编辑器）；
-    /// 2. 打开/激活所在文件夹窗口；
-    /// 3. 属于可见树则转标签并安全关轻量窗；否则保留原轻量窗、提示用户并保证编辑/自动保存持续可用。
+    /// 新打开的文件夹直接接管当前窗口。若已有目标窗口，转入对应标签后再关闭单文件窗口。
     @discardableResult
     func openContainingFolder() async -> Bool {
         guard canOpenContainingFolder, let application else { return false }
         let targetDir = preferredContainingFolder()
         let relativePath = resolveVaultRelativePath(vault: targetDir, filePath: displayPath)
-        guard await prepareDocumentForClose(allowAbandonOnDiscard: relativePath != nil) == .ready else {
-            return false
-        }
-        guard let folderRecord = await application.openFolderReturningRecord(targetDir) else {
+        guard let folderRecord = await application.openFolderReturningRecord(targetDir, promoting: self) else {
             return false
         }
         if let relativePath {
+            if !closing {
+                guard await prepareDocumentForClose() == .ready else {
+                    application.activateStandalone(self)
+                    return false
+                }
+                await application.closeStandaloneAfterPromotion(self)
+            }
             let target = application.owner(of: relativePath, from: folderRecord.workspace) ?? folderRecord
             target.workspace.openNote(relativePath)
             application.activate(target)
-            await application.closeStandaloneAfterPromotion(self)
-        } else {
-            // 隐藏文件 / 超限 / 符号链接不在文件夹可见树内：保留轻量窗，确保关闭闸门完全解除不锁死编辑。
-            closing = false
-            preparingClose = false
+        } else if !closing {
             showNotice(L10n.string("Opened containing folder; this file remains open in this window"))
         }
         return true

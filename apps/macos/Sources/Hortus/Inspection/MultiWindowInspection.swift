@@ -175,7 +175,11 @@ enum MultiWindowInspection {
             result["threads"] = try WorkspaceInspection.threadCount()
             let data = try JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys])
             try data.write(to: URL(fileURLWithPath: output))
-            if restoring { application.records.first?.window?.performClose(nil) } else { NSApp.terminate(nil) }
+            if restoring {
+                application.records.first?.window?.performClose(nil)
+                try await wait { application.vaultWindowControllers.isEmpty && application.contexts.isEmpty }
+            }
+            NSApp.terminate(nil)
         } catch { fputs("Hortus multi-window inspection failed at \(stage): \(error)\n", stderr); exit(1) }
     }
 

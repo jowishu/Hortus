@@ -696,7 +696,7 @@ struct M23Tests {
         await mixedStandalone.toggleCurrentView()
         await mixedStandalone.toggleCurrentView()
         mixedWindow.setContentSize(NSSize(width: 680, height: 500))
-        mixedApp.requestCloseStandalone(mixedStandalone, terminateIfLast: false)
+        mixedApp.requestCloseStandalone(mixedStandalone)
         try await settle { mixedApp.standaloneRecords.isEmpty }
         try await Task.sleep(for: .milliseconds(400))
 
@@ -766,7 +766,42 @@ struct M23Tests {
         await fixture.shutdown(application)
     }
 
-    @Test func coldStandalonePromotionKeepsApplicationAliveUntilAllWindowsClose() async throws {
+    @Test func closingLastFolderSavesNotesAndAllowsExplicitQuitWithoutWindows() async throws {
+        let sender = NSApplication.shared
+        let fixture = try M23Fixture()
+        defer { fixture.cleanup() }
+        let note = try fixture.writeFile("project/readme.md", "正文")
+        let application = try await fixture.makeApplication()
+        application.presentsVaultWindows = true
+        let delegate = AppDelegate()
+        delegate.application = application
+        let record = try #require(await application.openFolderReturningRecord(note.deletingLastPathComponent().path))
+        let window = try #require(record.window)
+        record.workspace.openNote("readme.md")
+        try await settle { record.workspace.current?.document != nil }
+        let document = try #require(record.workspace.current?.document)
+        document.edited(range: NSRange(location: document.text.utf16.count, length: 0), replacement: "已保存")
+        #expect(document.dirty)
+        application.requestClose(record)
+        try await settle { record.window == nil && !record.closing }
+        #expect(!window.isVisible)
+        #expect(!application.hasAnyOpenWindow)
+        #expect(application.vaultWindowControllers.isEmpty)
+        #expect(application.contexts.isEmpty)
+        #expect(record.workspace.tabs.isEmpty)
+        #expect(try String(contentsOf: note, encoding: .utf8) == "正文已保存")
+        #expect(!delegate.applicationShouldTerminateAfterLastWindowClosed(sender))
+
+        var replies: [Bool] = []
+        let response = delegate.requestTermination(
+            reply: { replies.append($0) }, retry: { Issue.record("无窗口退出不应重试") }
+        )
+        #expect(response == .terminateLater)
+        try await settle { !replies.isEmpty }
+        #expect(replies == [true])
+    }
+
+    @Test func closingLastStandaloneKeepsApplicationAliveForDockReopen() async throws {
         let sender = NSApplication.shared
         let fixture = try M23Fixture()
         defer { fixture.cleanup() }
@@ -809,7 +844,7 @@ struct M23Tests {
         #expect(folderRecord.workspace.current?.document != nil)
         #expect(folderRecord.workspace.selected == "readme.md")
 
-        // 先关闭主窗，再关闭最后一个轻量窗；测试宿主继续运行以便检查退出判定。
+        // 先关闭主窗，再关闭最后一个轻量窗。
         await application.openExternalURLs([otherNote])
         let otherController = try #require(application.standaloneRecords.first)
         #expect(application.standaloneWindowControllers[otherController.id]?.window != nil)
@@ -817,10 +852,12 @@ struct M23Tests {
         try await settle { folderRecord.window == nil }
         #expect(folderRecord.window == nil)
         #expect(application.vaultWindowControllers.isEmpty)
-        application.requestCloseStandalone(otherController, terminateIfLast: false)
+        application.requestCloseStandalone(otherController)
         try await settle { otherController.window == nil }
         #expect(otherController.window == nil)
-        #expect(delegate.applicationShouldTerminateAfterLastWindowClosed(sender))
+        #expect(!application.hasAnyOpenWindow)
+        #expect(application.standaloneWindowControllers.isEmpty)
+        #expect(!delegate.applicationShouldTerminateAfterLastWindowClosed(sender))
 
         // Dock 重开时空窗已经同步绑定。
         #expect(delegate.applicationShouldHandleReopen(sender, hasVisibleWindows: false))

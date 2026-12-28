@@ -1008,7 +1008,7 @@ final class Workspace {
         await application?.detach(self)
     }
 
-    /// 非最后窗口关闭时先持久化，再释放本窗口文档和 PTY。
+    /// 关闭窗口或文件夹时，先持久化，再释放本窗口文档和 PTY。
     func releaseDocuments() async {
         releasing = true
         defer { releasing = false }

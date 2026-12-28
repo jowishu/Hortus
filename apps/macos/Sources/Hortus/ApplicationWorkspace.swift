@@ -1111,7 +1111,6 @@ final class ApplicationWorkspace {
 
     func requestClose(_ record: WindowRecord) {
         guard !record.closing else { return }
-        if records.count == 1 && standaloneRecords.isEmpty { NSApp.terminate(nil); return }
         record.closing = true
         guard confirmActiveTasks(record.workspace.activeTasks, action: .close, host: record.workspace) else {
             record.closing = false
@@ -1129,7 +1128,7 @@ final class ApplicationWorkspace {
             record.window?.close()
             if let controller = self.vaultWindowControllers[record.id] { self.unregister(controller) }
             if self.records.count == 1 {
-                // 仍有轻量窗存活时保留初始占位记录，避免 `initial` 越界。
+                // 保留空工作区，供 Dock 重开窗口或再次打开文件夹时复用。
                 record.window = nil
                 record.detaching = false
                 record.closing = false
@@ -1146,12 +1145,8 @@ final class ApplicationWorkspace {
         closingWindowTasks[recordID] = task
     }
 
-    func requestCloseStandalone(_ controller: StandaloneDocumentController, terminateIfLast: Bool = true) {
+    func requestCloseStandalone(_ controller: StandaloneDocumentController) {
         guard !controller.closing else { return }
-        if terminateIfLast, standaloneRecords.count == 1, !hasLiveFolderWindow, NSApp?.isRunning == true {
-            NSApp.terminate(nil)
-            return
-        }
         controller.closing = true
         Task {
             guard await controller.prepareDocumentForClose() == .ready else {

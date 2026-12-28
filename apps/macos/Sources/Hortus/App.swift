@@ -107,6 +107,21 @@ enum CloseCommandRouter {
     }
 }
 
+@MainActor
+enum FullScreenShortcut {
+    static func route(_ event: NSEvent, keyWindow: NSWindow?, in application: ApplicationWorkspace) -> Bool {
+        guard event.type == .keyDown,
+              event.modifierFlags.intersection([.control, .command, .option, .shift, .function]) == [.control, .command],
+              event.charactersIgnoringModifiers?.lowercased() == "f",
+              let window = keyWindow, window.attachedSheet == nil,
+              application.records.contains(where: { $0.window === window })
+                || application.standaloneRecords.contains(where: { $0.window === window }) else { return false }
+        // 按住快捷键时吞掉系统重复事件，避免全屏动画结束后立刻退出。
+        if !event.isARepeat { window.toggleFullScreen(nil) }
+        return true
+    }
+}
+
 /// 菜单快捷键的单一来源：命令视图与快捷键契约测试都读取这里。
 enum MenuShortcutSpec: Equatable {
     case findAndReplace
@@ -660,7 +675,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var inspectionStarted = false
     private var launchTime = ContinuousClock.now
     #endif
-    private var formatShortcutMonitor: Any?
+    private var shortcutMonitor: Any?
     private var focusObserver: NSObjectProtocol?
     private var toolbarFocusObserver: NSObjectProtocol?
     private var commandAvailabilityObservers: [NSObjectProtocol] = []
@@ -746,10 +761,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         DiagramInspection.startScrollStabilityRecorder(arguments: args)
         EditorCommandInspection.start(arguments: args)
         #endif
-        formatShortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+        shortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             nonisolated(unsafe) let keyEvent = event
             let handled = MainActor.assumeIsolated {
                 guard let application = self?.application else { return false }
+                if FullScreenShortcut.route(keyEvent, keyWindow: NSApp.keyWindow, in: application) { return true }
                 return FormatMenuShortcuts.route(
                     keyEvent, in: NSApp.mainMenu, target: MarkdownMenuTarget(application: application),
                     firstResponder: NSApp.keyWindow?.firstResponder

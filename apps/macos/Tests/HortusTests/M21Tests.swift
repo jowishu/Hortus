@@ -10,14 +10,16 @@ import Testing
 struct M21Tests {
     // MARK: - ⌘W 路由
 
-    /// 只记录调用次数，不真的关闭窗口。
-    final class CloseSpyWindow: NSWindow {
+    /// 只记录调用次数，避免测试真的关闭窗口或切换全屏。
+    final class WindowSpy: NSWindow {
+        var fullScreenCount = 0
+        override func toggleFullScreen(_ sender: Any?) { fullScreenCount += 1 }
         var performCloseCount = 0
         override func performClose(_ sender: Any?) { performCloseCount += 1 }
     }
 
-    private func makeWindow() -> CloseSpyWindow {
-        let window = CloseSpyWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 200),
+    private func makeWindow() -> WindowSpy {
+        let window = WindowSpy(contentRect: NSRect(x: 0, y: 0, width: 320, height: 200),
                                     styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         return window
@@ -91,6 +93,47 @@ struct M21Tests {
             Issue.record("没有目标窗口时不能关闭任何东西")
         }
         CloseCommandRouter.perform(window: nil, in: application)
+    }
+
+    @Test func fullScreenShortcutTargetsOnlyTheKeyDocumentWindow() async throws {
+        let application = ApplicationWorkspace()
+        let folder = makeWindow()
+        application.initial.window = folder
+        let single = makeWindow()
+        let fixture = try EditingTests.Fixture("正文")
+        let path = fixture.vault.appendingPathComponent(fixture.path).path
+        let controller = StandaloneDocumentController(
+            core: fixture.core, displayPath: path, canonicalPath: path,
+            parentDir: fixture.vault.path, document: fixture.document
+        )
+        controller.window = single
+        application.standaloneRecords = [controller]
+
+        func route(_ window: NSWindow?, _ flags: NSEvent.ModifierFlags = [.control, .command],
+                   key: String = "f", repeatKey: Bool = false) throws -> Bool {
+            let event = try #require(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                windowNumber: window?.windowNumber ?? 0, context: nil,
+                characters: key, charactersIgnoringModifiers: key, isARepeat: repeatKey, keyCode: 3
+            ))
+            return FullScreenShortcut.route(event, keyWindow: window, in: application)
+        }
+
+        #expect(try route(folder))
+        #expect(try route(folder, repeatKey: true))
+        #expect(folder.fullScreenCount == 1)
+        #expect(try route(folder))
+        #expect(try route(single))
+        #expect(try !route(nil))
+        #expect(try !route(makeWindow()))
+        #expect(try !route(folder, .command))
+        #expect(try !route(folder, [.shift, .command]))
+        #expect(try !route(folder, [.control, .command, .option]))
+        #expect(try !route(folder, key: "s"))
+        #expect(folder.fullScreenCount == 2)
+        #expect(single.fullScreenCount == 1)
+        await controller.stopWatchingAndWait()
+        await fixture.close()
     }
 
     // MARK: - 菜单快捷键契约

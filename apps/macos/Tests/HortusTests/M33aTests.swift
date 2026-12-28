@@ -1279,13 +1279,10 @@ struct M33aTests {
             )
         }
 
-        // 非 Markdown 文档隐藏 source-mode，读写切换更新 read-edit-toggle，空标签隐藏中间 3 项
+        let previousSelection = workspace.selected
         workspace.openNote("Plain.txt")
-        for _ in 0..<100 where workspace.selected != "Plain.txt" || workspace.current?.document == nil {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        try await settle(120)
-        #expect(!toolbar.items.contains { $0.itemIdentifier.rawValue == "source-mode" })
+        #expect(workspace.selected == previousSelection)
+        #expect(toolbar.items.contains { $0.itemIdentifier.rawValue == "source-mode" })
         #expect(toolbar.items.contains { $0.itemIdentifier.rawValue == "editor-tabs" })
         #expect(toolbar.items.contains { $0.itemIdentifier.rawValue == "read-edit-toggle" })
 

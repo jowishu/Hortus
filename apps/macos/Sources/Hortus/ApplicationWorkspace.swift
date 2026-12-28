@@ -651,7 +651,7 @@ final class ApplicationWorkspace {
             let context: VaultContext
             if let old = contexts[canonical] { context = old }
             else {
-                let handle = try await Task.detached { try core.openVault(path: canonical) }.value
+                let handle = try await Task.detached { try core.openMarkdownVault(path: canonical) }.value
                 let root = handle.root()
                 if let old = contexts[root] {
                     await Task.detached { handle.close() }.value

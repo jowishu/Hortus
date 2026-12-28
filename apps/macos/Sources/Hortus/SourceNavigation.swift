@@ -407,6 +407,11 @@ enum SourceNavigator {
                 return .failed(msg)
             }
             if let vaultWorkspace {
+                guard HortusFile.isMarkdown(relPath) else {
+                    let message = L10n.string("Only Markdown files can be opened in folder mode.")
+                    showNotice(message)
+                    return .failed(message)
+                }
                 if let reveal {
                     vaultWorkspace.openNoteAtLine(path: relPath, reveal: reveal)
                 } else {

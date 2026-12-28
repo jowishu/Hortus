@@ -2,6 +2,10 @@ import AppKit
 import HortusApple
 import HortusCore
 
+extension TreeEntry {
+    var isBrowseOnly: Bool { !directory && !HortusFile.isMarkdown(path) }
+}
+
 /// 基于共享 Rust 内核的统一文件分类、图标与无障碍语义辅助。
 enum HortusFile {
     nonisolated static func kind(for path: String) -> FileKind? {
@@ -63,7 +67,7 @@ enum HortusFile {
         case .plainText:
             return syntaxLanguage(for: path) != nil ? "curlybraces" : "doc.plaintext"
         case nil:
-            return "doc.text"
+            return "doc"
         }
     }
 
@@ -78,8 +82,10 @@ enum HortusFile {
         switch kind(for: path) {
         case .plainText:
             return L10n.string("Text file")
-        case .markdown, .mermaid, nil:
+        case .markdown:
             return L10n.string("Note")
+        case .mermaid, nil:
+            return L10n.string("File")
         }
     }
 }

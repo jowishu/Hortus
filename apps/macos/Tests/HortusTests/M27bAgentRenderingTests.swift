@@ -872,16 +872,10 @@ struct M27bAgentRenderingTests {
         #expect(workspace.knowledgeMessage != nil)
         workspace.knowledgeMessage = nil
 
-        // 拒插边界 2：.mmd 图表文件
+        // 文件夹模式下图表文件不会成为插入目标。
         workspace.openNote("diagram.mmd")
-        let mmdLoaded = await waitUntil { workspace.current?.document != nil && workspace.current?.loading == false }
-        #expect(mmdLoaded)
-        let mmdDoc = try #require(workspace.current?.document)
-        let mmdBefore = mmdDoc.text
+        #expect(workspace.current == nil)
         #expect(await workspace.insertAgentReplyAtCursor(payload) == false)
-        #expect(workspace.knowledgeMessage != nil)
-        #expect(mmdDoc.text == mmdBefore)
-        #expect(!mmdDoc.dirty)
         workspace.knowledgeMessage = nil
 
         // 打开 Markdown 笔记并挂载真实 SwiftUI 表面

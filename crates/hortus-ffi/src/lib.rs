@@ -3,7 +3,7 @@ use hortus_config::{Directories, LayoutState, Store, VaultState};
 use hortus_history as history;
 use hortus_links::KnowledgeIndex;
 use hortus_search::SearchIndex;
-use hortus_vault::Vault;
+use hortus_vault::{Vault, VaultMode};
 use std::fmt;
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -1420,17 +1420,11 @@ impl WorkspaceCore {
     }
 
     pub fn open_vault(&self, path: String) -> Result<Arc<VaultHandle>, CoreError> {
-        self.store
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .validate_vault(std::path::Path::new(&path))?;
-        Ok(Arc::new(VaultHandle {
-            vault: Vault::open(path)?,
-            search: RwLock::new(SearchIndex::new()),
-            links: RwLock::new(KnowledgeIndex::new()),
-            index_update: Mutex::new(()),
-            rename_plans: Mutex::new(Default::default()),
-        }))
+        self.open_vault_with_mode(path, VaultMode::SupportedFiles)
+    }
+
+    pub fn open_markdown_vault(&self, path: String) -> Result<Arc<VaultHandle>, CoreError> {
+        self.open_vault_with_mode(path, VaultMode::MarkdownOnly)
     }
 
     /// 启动解析追加后台登录 shell 得到的 PATH；不执行模板里的命令。
@@ -2059,7 +2053,9 @@ impl VaultHandle {
             .index_update
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        if hortus_vault::note::note_path(self.vault.root(), &path).is_ok() {
+        if self.vault.accepts_note(&path)
+            && hortus_vault::note::note_path(self.vault.root(), &path).is_ok()
+        {
             self.index_contents([(path, Some(text))]);
         }
     }
@@ -2133,6 +2129,24 @@ impl VaultHandle {
 }
 
 impl WorkspaceCore {
+    fn open_vault_with_mode(
+        &self,
+        path: String,
+        mode: VaultMode,
+    ) -> Result<Arc<VaultHandle>, CoreError> {
+        self.store
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .validate_vault(std::path::Path::new(&path))?;
+        Ok(Arc::new(VaultHandle {
+            vault: Vault::open_with_mode(path, mode)?,
+            search: RwLock::new(SearchIndex::new()),
+            links: RwLock::new(KnowledgeIndex::new()),
+            index_update: Mutex::new(()),
+            rename_plans: Mutex::new(Default::default()),
+        }))
+    }
+
     /// 以显式隔离的 config/cache/data 目录构造内核实例（仅供 Rust 侧使用，不改变 UniFFI 导出）。
     pub fn in_directories_with_data(
         config: String,

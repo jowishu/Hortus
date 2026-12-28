@@ -1,6 +1,22 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "Only Markdown files can be opened in folder mode.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Only Markdown files can be opened in folder mode."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "文件夹模式下只能打开 Markdown 文件。"
+          }
+        }
+      }
+    },
     "Presets": {
       "localizations": {
         "en": {

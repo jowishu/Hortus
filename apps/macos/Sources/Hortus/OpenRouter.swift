@@ -208,11 +208,12 @@ enum OpenRouter {
             }
         }
 
-        // 2. 文件命中任意已开文件夹窗口的可见合法文件 → 激活该文件夹窗口并打开/聚焦对应标签页。
+        // 2. 仅 Markdown 路由到文件夹标签。显式打开的其他受支持格式仍进入单文件模式。
         let liveFolders = application.liveFolderRecordsByRecency
         for record in liveFolders {
             guard let vaultRoot = record.workspace.root else { continue }
-            if let relative = resolveVaultRelativePath(vault: vaultRoot, filePath: displayPath) {
+            if let relative = resolveVaultRelativePath(vault: vaultRoot, filePath: displayPath),
+               HortusFile.isMarkdown(relative) {
                 let targetRecord = application.owner(of: relative, from: record.workspace) ?? record
                 targetRecord.workspace.openNote(relative)
                 application.activate(targetRecord)

@@ -318,7 +318,7 @@ final class Workspace {
         let savedPanes = NotePanesStore.load(windowID: panePersistenceID, userDefaults: userDefaults)
         restoringPaneState = true
         defer { restoringPaneState = false }
-        for path in state?.tabs ?? [] {
+        for path in state?.tabs ?? [] where HortusFile.isMarkdown(path) {
             if application?.owner(of: path, from: self) != nil {
                 application?.recordDuplicate(path, window: self)
             } else { openNote(path) }
@@ -712,6 +712,7 @@ final class Workspace {
     }
 
     func canOpenNoteInNewSplit(_ path: String, availableWidth: CGFloat? = nil) -> Bool {
+        guard HortusFile.isMarkdown(path) else { return false }
         guard !releasing, !preparingClose else { return false }
         if let owner = application?.owner(of: path, from: self), owner.workspace !== self {
             return true
@@ -733,6 +734,7 @@ final class Workspace {
     /// - 未打开且已有标签：宽够时向右新建分栏并聚焦，宽不足时提示且不暴露 px/pt。
     @discardableResult
     func openNoteInNewSplit(_ path: String, availableWidth: CGFloat? = nil) -> Bool {
+        guard HortusFile.isMarkdown(path) else { return false }
         folderSelection = nil
         guard vault != nil, !releasing, !preparingClose else { return false }
         if let owner = application?.owner(of: path, from: self), owner.workspace !== self {
@@ -1035,6 +1037,7 @@ final class Workspace {
             focusedPaneID = empty.id
         }
         activeTabDropTarget = nil
+        folderSelection = nil
         loads = [:]
         closingTabs = []; pendingSearchReveals = [:]; restoredViews = [:]
         quickOpenVisible = false; quickOpenResults = []; searchResults = []; searchLoading = false
@@ -1099,6 +1102,7 @@ final class Workspace {
     }
 
     func openNote(_ path: String, in paneID: UUID? = nil, savePrevious: Bool = true) {
+        guard HortusFile.isMarkdown(path) else { return }
         folderSelection = nil
         guard vault != nil, !releasing, !preparingClose else { return }
         if let owner = application?.owner(of: path, from: self), owner.workspace !== self {
@@ -1230,6 +1234,7 @@ final class Workspace {
     }
 
     func openSearchResult(path: String, start: Int, length: Int, savePrevious: Bool = true) {
+        guard HortusFile.isMarkdown(path) else { return }
         if let owner = application?.owner(of: path, from: self), owner.workspace !== self {
             owner.workspace.openSearchResult(path: path, start: start, length: length, savePrevious: savePrevious)
             application?.activate(owner)
@@ -1389,6 +1394,7 @@ final class Workspace {
 
     /// 打开或聚焦库内笔记并精准滚至 `reveal` 行区间与高亮闪烁（支持多栏跨栏聚焦与异步加载 `pendingLineReveal`）。
     func openNoteAtLine(path: String, reveal: SourceLineReveal, savePrevious: Bool = true) {
+        guard HortusFile.isMarkdown(path) else { return }
         if let owner = application?.owner(of: path, from: self), owner.workspace !== self {
             owner.workspace.openNoteAtLine(path: path, reveal: reveal, savePrevious: savePrevious)
             application?.activate(owner)
@@ -1443,6 +1449,7 @@ final class Workspace {
 
     /// 已由内核解析出的路径（嵌入卡片正文里的链接）直接打开，不再按宿主笔记重新解析。
     func openResolvedLink(path: String, heading: String?) {
+        guard HortusFile.isMarkdown(path) else { return }
         guard context != nil else { return }
         knowledgeMessage = nil
         let owner = application?.owner(of: path, from: self)

@@ -52,13 +52,16 @@ struct NavSrc01Tests {
         let alpha = vaultDir.appendingPathComponent("Alpha.md")
         let beta = vaultDir.appendingPathComponent("Beta.md")
         let configToml = vaultDir.appendingPathComponent("config.toml")
-        try "# Alpha\n\nSee [Beta](Beta.md#L15-L18) and [[config.toml#L3]].\n".write(
+        try "# Alpha\n\nSee [Beta](Beta.md#L15-L18) and [[config.toml#L3]], [[Guide.md#L3]].\n".write(
             to: alpha, atomically: true, encoding: .utf8
         )
         let betaLines = (1...40).map { "Beta line \($0) content" }.joined(separator: "\n") + "\n"
         try betaLines.write(to: beta, atomically: true, encoding: .utf8)
         try "a = 1\nb = 2\nc = 3\nd = 4\n".write(to: configToml, atomically: true, encoding: .utf8)
 
+        try "one\ntwo\nthree\nfour\n".write(
+            to: vaultDir.appendingPathComponent("Guide.md"), atomically: true, encoding: .utf8
+        )
         let core = try WorkspaceCore.inDirectories(config: cfg.path, cache: cache.path)
         let app = ApplicationWorkspace()
         await app.bootstrapCoreIfNeeded(core: core)
@@ -101,32 +104,45 @@ struct NavSrc01Tests {
         #expect(revealed)
         #expect(betaDoc.dirty == false)
 
-        // 测试异步加载新伴随纯文本文件 [[config.toml#L3]]（尚未打开 -> pendingLineReveal 自动落位）
-        let wikiOutcome = await SourceNavigator.openWikiLink(
+        // 文件夹内的非 Markdown 链接不会抢走当前分栏或打开新标签。
+        let blocked = await SourceNavigator.openWikiLink(
             sourcePath: "Alpha.md",
             target: "config.toml",
             heading: "L3",
             vaultWorkspace: workspace,
             application: app
         )
+        #expect(blocked == .failed(L10n.string("Only Markdown files can be opened in folder mode.")))
+        workspace.openNoteAtLine(path: "config.toml", reveal: SourceLineReveal(startLine: 3))
+        #expect(workspace.selected == "Beta.md")
+        #expect(workspace.tabs.count == 2)
+
+        // 未打开的 Markdown 文档应在异步加载后自动定位。
+        let wikiOutcome = await SourceNavigator.openWikiLink(
+            sourcePath: "Alpha.md",
+            target: "Guide.md",
+            heading: "L3",
+            vaultWorkspace: workspace,
+            application: app
+        )
         #expect(wikiOutcome == .openedVaultNote(
-            path: "config.toml",
+            path: "Guide.md",
             line: SourceLineReveal(startLine: 3),
             heading: nil
         ))
-        let tomlLoaded = await waitUntil {
-            workspace.tabs.first { $0.path == "config.toml" }?.document != nil
+        let guideLoaded = await waitUntil {
+            workspace.tabs.first { $0.path == "Guide.md" }?.document != nil
         }
-        #expect(tomlLoaded)
-        let tomlDoc = try #require(workspace.tabs.first { $0.path == "config.toml" }?.document)
-        #expect(tomlDoc.lastRevealedLineRange == 3...3)
-        #expect(tomlDoc.dirty == false)
+        #expect(guideLoaded)
+        let guideDoc = try #require(workspace.tabs.first { $0.path == "Guide.md" }?.document)
+        #expect(guideDoc.lastRevealedLineRange == 3...3)
+        #expect(guideDoc.dirty == false)
 
         // 测试越界行号安全钳位
-        workspace.openNoteAtLine(path: "config.toml", reveal: SourceLineReveal(startLine: 500))
-        let clamped = await waitUntil { tomlDoc.lastRevealedLineRange == 5...5 }
+        workspace.openNoteAtLine(path: "Guide.md", reveal: SourceLineReveal(startLine: 500))
+        let clamped = await waitUntil { guideDoc.lastRevealedLineRange == 5...5 }
         #expect(clamped)
-        #expect(tomlDoc.dirty == false)
+        #expect(guideDoc.dirty == false)
     }
 
     @Test func standaloneWindowOpensOutsideSupportedFileAndRevealsLineWithHighlight() async throws {

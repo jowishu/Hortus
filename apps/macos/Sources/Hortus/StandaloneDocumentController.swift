@@ -684,7 +684,9 @@ final class StandaloneDocumentController: Identifiable {
         guard let folderRecord = await application.openFolderReturningRecord(targetDir, promoting: self) else {
             return false
         }
-        if let relativePath {
+        if let relativePath, !HortusFile.isMarkdown(relativePath) {
+            folderRecord.workspace.folderSelection = relativePath
+        } else if let relativePath {
             if !closing {
                 guard await prepareDocumentForClose() == .ready else {
                     application.activateStandalone(self)

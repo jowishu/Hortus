@@ -280,6 +280,11 @@ fn resolve_inside(root: &Path, relative: &str) -> io::Result<PathBuf> {
 }
 
 fn entry(root: &Path, absolute: &Path) -> io::Result<Option<Entry>> {
+    tree_entry(root, absolute, VaultMode::SupportedFiles)
+}
+
+/// 文件夹模式可以展示所有普通文件的名称，读取正文和修改文件仍需单独检查。
+fn tree_entry(root: &Path, absolute: &Path, mode: VaultMode) -> io::Result<Option<Entry>> {
     let relative = absolute.strip_prefix(root).map_err(io::Error::other)?;
     if relative.as_os_str().is_empty() || !allowed(relative) {
         return Ok(None);
@@ -294,10 +299,10 @@ fn entry(root: &Path, absolute: &Path) -> io::Result<Option<Entry>> {
         return Ok(None);
     }
     let directory = metadata.is_dir();
-    if !directory {
-        if !metadata.is_file() {
-            return Ok(None);
-        }
+    if !directory && !metadata.is_file() {
+        return Ok(None);
+    }
+    if !directory && mode == VaultMode::SupportedFiles {
         match file_kind(relative) {
             None => return Ok(None),
             Some(FileKind::PlainText) if metadata.len() > PLAIN_TEXT_MAX_BYTES => return Ok(None),
@@ -320,7 +325,7 @@ fn entry(root: &Path, absolute: &Path) -> io::Result<Option<Entry>> {
     }))
 }
 
-fn children(root: &Path, dir: &Path, errors: &mut Vec<String>) -> Vec<Entry> {
+fn children(root: &Path, dir: &Path, errors: &mut Vec<String>, mode: VaultMode) -> Vec<Entry> {
     let read = match fs::read_dir(dir) {
         Ok(read) => read,
         Err(_) => {
@@ -330,7 +335,7 @@ fn children(root: &Path, dir: &Path, errors: &mut Vec<String>) -> Vec<Entry> {
     };
     let mut entries = Vec::new();
     for item in read {
-        match item.and_then(|item| entry(root, &item.path())) {
+        match item.and_then(|item| tree_entry(root, &item.path(), mode)) {
             Ok(Some(value)) => entries.push(value),
             Ok(None) => {}
             Err(_) => errors.push("vault.scan_failed".into()),
@@ -340,8 +345,16 @@ fn children(root: &Path, dir: &Path, errors: &mut Vec<String>) -> Vec<Entry> {
     entries
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VaultMode {
+    SupportedFiles,
+    /// 显示所有可见普通文件，只有 Markdown 参与正文操作与索引。
+    MarkdownOnly,
+}
+
 pub struct Vault {
     root: PathBuf,
+    mode: VaultMode,
     stop: Arc<AtomicBool>,
     events: mpsc::Sender<WorkerEvent>,
     batches: Mutex<mpsc::Receiver<Batch>>,
@@ -355,6 +368,10 @@ enum WorkerEvent {
 
 impl Vault {
     pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
+        Self::open_with_mode(path, VaultMode::SupportedFiles)
+    }
+
+    pub fn open_with_mode(path: impl AsRef<Path>, mode: VaultMode) -> io::Result<Self> {
         let root = fs::canonicalize(path)?;
         if !root.is_dir() {
             return Err(io::Error::other("vault.select_folder"));
@@ -376,15 +393,23 @@ impl Vault {
         let worker = thread::Builder::new()
             .name("hortus-vault".into())
             .spawn(move || {
-                run(worker_root, worker_stop, tx, events_rx, watcher);
+                run(worker_root, worker_stop, tx, events_rx, watcher, mode);
             })?;
         Ok(Self {
             root,
+            mode,
             stop,
             events: events_tx,
             batches: Mutex::new(rx),
             worker: Mutex::new(Some(worker)),
         })
+    }
+
+    pub fn accepts_note(&self, path: &str) -> bool {
+        match self.mode {
+            VaultMode::SupportedFiles => is_supported_file(path),
+            VaultMode::MarkdownOnly => file_kind(path) == Some(FileKind::Markdown),
+        }
     }
 
     pub fn root(&self) -> &Path {
@@ -409,6 +434,9 @@ impl Vault {
     /// 返回与编辑器相同的正文投影：去除 BOM、CRLF 统一为 LF，无效 UTF-8 以替换符表示。
     pub fn read_note(&self, relative: &str) -> io::Result<String> {
         use std::io::Read;
+        if self.mode == VaultMode::MarkdownOnly && !self.accepts_note(relative) {
+            return Err(io::Error::other("vault.invalid_path"));
+        }
         let absolute = resolve_inside(&self.root, relative)?;
         let path = Path::new(relative);
         let file = open_regular_nofollow(&absolute)?;
@@ -449,6 +477,9 @@ impl Vault {
         if !is_supported_file(&name) {
             // 纯扩展名（如 `.md`）已被隐藏名规则拒绝；这里只补缺失的扩展名。
             name.push_str(".md");
+        }
+        if !self.accepts_note(&name) {
+            return Err(io::Error::other("vault.invalid_name"));
         }
         let absolute = directory.join(&name);
         if fs::symlink_metadata(&absolute).is_ok() {
@@ -498,8 +529,7 @@ impl Vault {
             return Ok(source_entry);
         }
         if !source_entry.directory
-            && is_supported_file(&source_entry.name)
-            && !is_supported_file(&new_name)
+            && (!self.accepts_note(&source_entry.name) || !self.accepts_note(&new_name))
         {
             return Err(io::Error::other("vault.invalid_name"));
         }
@@ -552,6 +582,9 @@ impl Vault {
         })?;
         if metadata.file_type().is_symlink() {
             return Err(io::Error::other("vault.symlink_unsupported"));
+        }
+        if !metadata.is_dir() && self.mode == VaultMode::MarkdownOnly && !self.accepts_note(path) {
+            return Err(io::Error::other("vault.invalid_path"));
         }
         Ok((absolute, metadata.is_dir()))
     }
@@ -666,6 +699,7 @@ fn run(
     tx: mpsc::Sender<Batch>,
     rx: mpsc::Receiver<WorkerEvent>,
     _watcher: notify::RecommendedWatcher,
+    mode: VaultMode,
 ) {
     let start = Instant::now();
     let mut known = BTreeMap::new();
@@ -675,7 +709,7 @@ fn run(
             return;
         }
         let mut errors = Vec::new();
-        let list = children(&root, &dir, &mut errors);
+        let list = children(&root, &dir, &mut errors, mode);
         for e in &list {
             if e.directory {
                 queue.push_back(root.join(&e.path));
@@ -797,7 +831,7 @@ fn run(
             }
         }
         for path in roots {
-            refresh(&root, &path, &mut known, &mut batch, &stop);
+            refresh(&root, &path, &mut known, &mut batch, &stop, mode);
         }
         // 父目录事件合并了子文件事件时，仍把内容变化通知给已打开的文档。
         for path in pending {
@@ -847,13 +881,14 @@ fn refresh(
     known: &mut BTreeMap<String, Entry>,
     batch: &mut Batch,
     stop: &AtomicBool,
+    mode: VaultMode,
 ) {
     let mut found = BTreeMap::new();
     let mut queue = VecDeque::new();
     if path == root {
         queue.push_back(path.to_owned());
     } else {
-        match entry(root, path) {
+        match tree_entry(root, path, mode) {
             Ok(Some(e)) => {
                 if e.directory {
                     queue.push_back(path.to_owned());
@@ -873,7 +908,7 @@ fn refresh(
             return;
         }
         let before_errors = batch.errors.len();
-        let list = children(root, &dir, &mut batch.errors);
+        let list = children(root, &dir, &mut batch.errors, mode);
         // 无法读取目录时保留已有子树，不能误报删除。
         if batch.errors.len() != before_errors {
             for (key, value) in known

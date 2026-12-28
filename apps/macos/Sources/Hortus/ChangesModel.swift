@@ -46,7 +46,7 @@ final class ChangesModel {
     var canOpenSelectedNote: Bool {
         guard let entry = selectedEntry, let path = entry.newPath,
               entry.after?.kind == "file", root != nil else { return false }
-        guard HortusFile.isSupported(path) else { return false }
+        guard HortusFile.isMarkdown(path) else { return false }
         if let detail, detail.entry.id == entry.id { return detail.text }
         return true
     }

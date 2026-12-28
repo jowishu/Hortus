@@ -114,6 +114,65 @@ struct MediaTests {
         await f.close()
     }
 
+    private func checkCenteredCaption(_ media: MediaView, expected: String) throws {
+        let caption = try #require(media.imageCaption)
+        #expect(caption.text.string == expected)
+        #expect(caption.frame.minY > media.imageFrame.maxY)
+        #expect(caption.frame.midX == media.imageFrame.midX)
+        #expect(media.preferredSize.height == caption.frame.maxY + 12)
+        // 直接检查图注区域内的字形，避免仅容器居中而文字仍靠左。
+        let bitmap = try #require(media.bitmapImageRepForCachingDisplay(in: caption.frame))
+        media.effectiveAppearance.performAsCurrentDrawingAppearance {
+            media.cacheDisplay(in: caption.frame, to: bitmap)
+        }
+        let background = try #require(bitmap.colorAt(x: 0, y: 0))
+        let ink = (0..<bitmap.pixelsWide).filter { x in
+            (0..<bitmap.pixelsHigh).contains { y in bitmap.colorAt(x: x, y: y) != background }
+        }
+        let left = try #require(ink.first)
+        let right = bitmap.pixelsWide - 1 - (try #require(ink.last))
+        #expect(left > bitmap.pixelsWide / 4)
+        #expect(abs(left - right) <= 6)
+    }
+
+    @Test func editingImageCaptionWrapsAndClearsWithoutChangingImageOrSource() async throws {
+        let source = "前文\n\n![示例图](a.png)\n\n![](a.png)\n\n末尾\n"
+        let f = try EditingTests.Fixture(source)
+        try Self.writeImage(f.vault.appendingPathComponent("a.png"), width: 200, height: 80)
+        try await f.ready()
+        try await waitForMedia { f.view.mediaViews.first?.hasDecodedImage == true }
+        let first = try #require(f.view.mediaViews.first)
+        try checkCenteredCaption(first, expected: "示例图")
+        let second = try #require(f.view.mediaViews.last)
+        #expect(second.imageCaption == nil)
+        #expect(second.preferredSize == CGSize(width: 200, height: 92))
+        #expect(f.view.string == source)
+        let longCaption = String(repeating: "长说明自动换行", count: 6)
+        func replaceCaption(_ old: String, with new: String) async throws {
+            let range = (f.view.string as NSString).range(of: old)
+            try #require(range.location != NSNotFound)
+            f.view.setSelectedRange(range)
+            f.coordinator.mediaSelectionChanged()
+            f.view.insertText(new, replacementRange: range)
+            f.view.setSelectedRange(NSRange(location: 0, length: 0))
+            f.coordinator.mediaSelectionChanged()
+            try await f.ready()
+            try await waitForMedia { f.view.mediaViews.first?.prepared.block.imageAlt == new }
+            f.layoutHost()
+        }
+        try await replaceCaption("示例图", with: longCaption)
+        let wrapped = try #require(f.view.mediaViews.first)
+        #expect(wrapped.imageCaption?.text.string == longCaption)
+        #expect(wrapped.imageFrame == first.imageFrame)
+        #expect(wrapped.preferredSize.height > first.preferredSize.height)
+        let next = try #require(f.view.mediaViews.last)
+        #expect(next.frame.minY >= wrapped.frame.maxY - 1)
+        try await replaceCaption(longCaption, with: "")
+        #expect(f.view.mediaViews.first?.preferredSize == second.preferredSize)
+        #expect(try await f.text() == source.replacingOccurrences(of: "示例图", with: ""))
+        await f.close()
+    }
+
     @Test func readingGeometryCacheQuickLookAndExternalReplacement() async throws {
         let source = "![Local](a.png)\n\n" + Self.table + "\n![Remote](https://example.invalid/a.png)\n"
         let f = try ReadingTests.Fixture(source)
@@ -123,9 +182,11 @@ struct MediaTests {
         try await waitForMedia { f.view.mediaViews.first?.hasDecodedImage == true }
         #expect(f.view.mediaBlocks.count == 3)
         let first = try #require(f.view.mediaViews.first)
-        #expect(first.preferredSize == CGSize(width: 320, height: 132))
+        try checkCenteredCaption(first, expected: "Local")
+        #expect(first.imageFrame.size == CGSize(width: 320, height: 120))
         let remote = try #require(f.view.mediaViews.last)
         #expect(remote.prepared.reason == "image.remote")
+        #expect(remote.imageCaption == nil)
         #expect(!remote.imagePending)
         let decodeCount = await LocalImageCache.shared.decodes
         let path = first.prepared.block.imagePath
@@ -147,7 +208,12 @@ struct MediaTests {
         #expect(first.numberOfPreviewItems(in: nil) == 1)
         #expect(first.previewPanel(nil, previewItemAt: 0)?.previewItemURL?.resolvingSymlinksInPath() == url.resolvingSymlinksInPath())
         try Self.writeImage(url, width: 320, height: 200)
-        try await waitForMedia { f.view.mediaViews.first?.preferredSize.height == 212 && f.view.mediaViews.first?.hasDecodedImage == true }
+        try await waitForMedia {
+            f.view.mediaViews.first?.imageFrame.height == 200 && f.view.mediaViews.first?.hasDecodedImage == true
+        }
+        let updated = try #require(f.view.mediaViews.first)
+        #expect(updated.preferredSize.height == first.preferredSize.height + 80)
+        try checkCenteredCaption(updated, expected: "Local")
         #expect(await LocalImageCache.shared.decodes == decodeCount + 1)
         f.view.layoutSubtreeIfNeeded()
         #expect(f.view.mediaViews[1].frame.minY >= f.view.mediaViews[0].frame.maxY - 1)
@@ -244,7 +310,8 @@ struct MediaTests {
         #expect(blocks[0].imageWidth == 160)
         #expect(f.view.mediaViews[0].preferredSize == CGSize(width: 160, height: 72))
         #expect(blocks[1].imageWidth == nil)
-        #expect(f.view.mediaViews[1].preferredSize == CGSize(width: 320, height: 132))
+        #expect(f.view.mediaViews[1].imageFrame.size == CGSize(width: 320, height: 120))
+        #expect(f.view.mediaViews[1].imageCaption?.text.string == "300")
         #expect(blocks[2].imageReason == "embed.note")
         #expect(blocks[3].imageReason == "embed.file")
         #expect(f.view.mediaViews[2].preferredSize.height == 36)

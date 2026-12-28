@@ -90,6 +90,10 @@ extension Workspace {
 
     /// 新建笔记核心流程：磁盘创建、树缓存更新、编辑视图打开并聚焦。
     func createNote(parent: String, name: String) async throws -> TreeEntry {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        if HortusFile.isSupported(trimmed), !HortusFile.isMarkdown(trimmed) {
+            throw CoreError.Failure(kind: "vault.invalid_name")
+        }
         let entry = try await runFileOp { try $0.createNote(parent: parent, name: name) }
         finishNewNote(entry)
         return entry
@@ -104,6 +108,9 @@ extension Workspace {
 
     /// 重命名核心流程：磁盘重命名并跨全部同库窗口迁移标签、会话与索引。
     func renameEntry(path: String, newName: String) async throws -> TreeEntry {
+        guard entries[path]?.directory == true || (HortusFile.isMarkdown(path) && HortusFile.isMarkdown(newName)) else {
+            throw CoreError.Failure(kind: "vault.invalid_name")
+        }
         let entry = try await runFileOp { try $0.renameEntry(path: path, newName: newName) }
         let relocations = application?.entryRenamed(root: root ?? "", oldPath: path, entry: entry) ?? []
         for relocation in relocations { await relocation.value }
@@ -122,7 +129,7 @@ extension Workspace {
         let isFolder = entry.directory
         let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard FileNaming.localError(name) == nil,
-              isFolder || HortusFile.isSupported(name) else {
+              !entry.isBrowseOnly, isFolder || HortusFile.isMarkdown(name) else {
             throw CoreError.Failure(kind: "vault.invalid_name")
         }
         let parent = entry.parent
@@ -277,6 +284,7 @@ extension Workspace {
     @discardableResult
     func trashEntry(path: String) async throws -> String? {
         guard let handle = context?.handle, let entry = entries[path] else { return nil }
+        guard !entry.isBrowseOnly else { throw CoreError.Failure(kind: "vault.invalid_path") }
         let absolute = try await Task.detached { try handle.resolveTrashTarget(path: path) }.value
         let mover = moveToTrash
         let resulting = try await Task.detached { () -> String? in
@@ -375,7 +383,7 @@ extension Workspace {
     // MARK: 重命名
 
     func requestRename(path: String) {
-        guard let entry = entries[path] else { return }
+        guard let entry = entries[path], !entry.isBrowseOnly else { return }
         let window = namingWindow()
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -394,7 +402,7 @@ extension Workspace {
     /// 移到废纸篓入口：先扫描同库全部受影响标签，未保存文档受保护；
     /// 确认后停止会话并跨窗口关闭标签，再经安全解析调用系统废纸篓。
     func requestTrash(path: String) {
-        guard let root, let entry = entries[path] else { return }
+        guard let root, let entry = entries[path], !entry.isBrowseOnly else { return }
         let directory = entry.directory
         let affected = application?.tabsUnder(root: root, path: path, directory: directory) ?? []
         var unsaved: [String] = []

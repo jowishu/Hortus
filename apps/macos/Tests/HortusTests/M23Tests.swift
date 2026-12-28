@@ -783,6 +783,27 @@ struct M23Tests {
         await fixture.shutdown(application)
     }
 
+    @Test func folderModeKeepsExplicitCompanionOpenStandalone() async throws {
+        TestWindowSupport.ensureBackgroundHost()
+        let fixture = try M23Fixture()
+        defer { fixture.cleanup() }
+        let file = try fixture.writeFile("project/example.txt", "hello")
+        let app = try await fixture.makeApplication()
+        app.presentsVaultWindows = true
+        let folder = try #require(await app.openFolderReturningRecord(file.deletingLastPathComponent().path))
+        let window = try #require(folder.window)
+        await app.openExternalURLs([file], presentAlerts: false)
+        let controller = try #require(app.activeStandalone)
+        #expect(controller.window === window)
+        #expect(controller.document.isPlainText)
+        controller.document.edited(range: NSRange(location: 0, length: 0), replacement: "edited ")
+        #expect(await controller.openContainingFolder())
+        #expect(app.active?.workspace.folderSelection == "example.txt")
+        #expect(app.active?.workspace.tabs.isEmpty == true)
+        #expect(try String(contentsOf: file, encoding: .utf8) == "edited hello")
+        await fixture.shutdown(app)
+    }
+
     @Test func replacingWindowKeepsFrameAndSavesBeforeChangingModes() async throws {
         TestWindowSupport.ensureBackgroundHost()
         let fixture = try M23Fixture()

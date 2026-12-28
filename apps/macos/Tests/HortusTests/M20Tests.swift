@@ -232,14 +232,14 @@ struct M20Tests {
 
     // MARK: - A3.1 文件树、FileKind 图标/无障碍与 ChangesModel.canOpenSelectedNote
 
-    @Test func fileTreeScansSevenCompanionExtensionsExcludesCodeAndUpdatesChangesModel() async throws {
+    @Test func folderListsAllVisibleFilesButRestoresSearchesAndOpensOnlyMarkdown() async throws {
         _ = NSApplication.shared
         let temp = FileManager.default.temporaryDirectory.appendingPathComponent("hortus-m20-tree-\(UUID().uuidString)")
         let vault = temp.appendingPathComponent("vault")
         try FileManager.default.createDirectory(at: vault, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: temp) }
 
-        let supported = [
+        let visible = [
             "guide.md",
             "diagram.mmd",
             "notes.txt",
@@ -249,9 +249,10 @@ struct M20Tests {
             "data.json",
             "table.csv",
             "grid.tsv",
+            "script.py", "main.rs", "app.log", "image.png", "book.pdf", "LICENSE",
         ]
-        let rejected = ["script.py", "main.rs", "app.log", ".env", ".DS_Store"]
-        for name in supported + rejected {
+        let rejected = [".env", ".DS_Store"]
+        for name in visible + rejected {
             try "sample\n".write(to: vault.appendingPathComponent(name), atomically: true, encoding: .utf8)
         }
 
@@ -263,9 +264,10 @@ struct M20Tests {
         application.core = core
         let record = application.initial
         application.configure(record)
-        let context = VaultContext(handle: try core.openVault(path: vault.path))
+        let context = VaultContext(handle: try core.openMarkdownVault(path: vault.path))
         application.contexts[context.root] = context
-        await record.workspace.attach(context, state: nil)
+        let session = VaultState(path: context.root, tabs: ["guide.md", "notes.txt", "diagram.mmd"], selected: "notes.txt")
+        await record.workspace.attach(context, state: session)
         defer { context.handle.close() }
 
         let deadline = ContinuousClock.now + .seconds(5)
@@ -274,12 +276,19 @@ struct M20Tests {
         }
 
         let workspace = record.workspace
-        for name in supported {
+        for name in visible {
             #expect(workspace.entries[name] != nil, "文件树应展示 \(name)")
         }
         for name in rejected {
             #expect(workspace.entries[name] == nil, "文件树应排除 \(name)")
         }
+
+        #expect(workspace.tabs.map(\.path) == ["guide.md"])
+        #expect(workspace.selected == "guide.md")
+        #expect(context.handle.quickOpen(query: "guide", limit: 10).map(\.path) == ["guide.md"])
+        #expect(context.handle.quickOpen(query: "roadmap", limit: 10).isEmpty)
+        let matches = context.handle.search(query: "sample", maxMatchesPerNote: 5, cancellation: SearchCancellation())
+        #expect(matches.map(\.path) == ["guide.md"])
 
         // 图标与无障碍语义区分
         #expect(HortusFile.symbolName(forPath: "guide.md", isDirectory: false) == "doc.text")
@@ -306,11 +315,26 @@ struct M20Tests {
         #expect(yamlCell.textField?.stringValue == "roadmap.yaml")
         #expect(yamlCell.accessibilityLabel()?.contains(L10n.string("Text file")) == true)
 
+        #expect(yamlCell.textField?.textColor == .secondaryLabelColor)
+        let row = outline.row(forItem: yamlNode)
+        try #require(row >= 0)
+        outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+        #expect(workspace.folderSelection == "roadmap.yaml")
+        #expect(!coordinator.trashSelection(outline: outline))
+        workspace.openNote("roadmap.yaml")
+        workspace.openSearchResult(path: "notes.txt", start: 0, length: 1)
+        workspace.openResolvedLink(path: "diagram.mmd", heading: nil)
+        #expect(!workspace.openNoteInNewSplit("roadmap.yaml", availableWidth: 1600))
+        #expect(workspace.tabs.map(\.path) == ["guide.md"])
+        #expect(workspace.selected == "guide.md")
+        await #expect(throws: CoreError.self) { try await workspace.trashEntry(path: "roadmap.yaml") }
+        await #expect(throws: CoreError.self) { try await workspace.renameEntry(path: "guide.md", newName: "guide.txt") }
+
         let mdNode = try #require(coordinator.nodes["guide.md"])
         let mdCell = try #require(coordinator.outlineView(outline, viewFor: column, item: mdNode) as? NSTableCellView)
         #expect(mdCell.accessibilityLabel()?.contains(L10n.string("Note")) == true)
 
-        // ChangesModel.canOpenSelectedNote：支持 .yaml/.json/.txt，拒绝 .png/.py（即使 detail.text == true）
+        // 变更列表同样只允许打开 Markdown。
         let changes = workspace.changes
         func makeEntry(_ path: String, text: Bool) -> ReviewEntryInfo {
             let meta = ReviewMetadata(kind: "file", size: 12, mode: 0o644, modifiedMs: 1, link: nil)
@@ -321,6 +345,7 @@ struct M20Tests {
             )
         }
         let entries = [
+            makeEntry("guide.md", text: true),
             makeEntry("roadmap.yaml", text: true),
             makeEntry("data.json", text: true),
             makeEntry("notes.txt", text: true),
@@ -329,16 +354,13 @@ struct M20Tests {
         ]
         changes.summary = SessionReviewSummary(
             sessionId: "s1", vault: vault.path, state: "ended", snapshotAtMs: 1,
-            counts: ReviewCounts(added: 0, modified: 5, deleted: 0, renamed: 0, typeChanged: 0),
+            counts: ReviewCounts(added: 0, modified: 6, deleted: 0, renamed: 0, typeChanged: 0),
             elapsedMs: 1, entries: entries
         )
 
-        for allowed in ["roadmap.yaml", "data.json", "notes.txt"] {
-            changes.selectedEntryID = allowed
-            changes.detail = nil
-            #expect(changes.canOpenSelectedNote, "ChangesModel 应允许打开 \(allowed)")
-        }
-        for denied in ["image.png", "script.py"] {
+        changes.selectedEntryID = "guide.md"
+        #expect(changes.canOpenSelectedNote)
+        for denied in ["roadmap.yaml", "data.json", "notes.txt", "image.png", "script.py"] {
             let entry = try #require(entries.first { $0.id == denied })
             changes.selectedEntryID = denied
             changes.detail = ReviewEntryDetail(
@@ -566,10 +588,11 @@ struct M20Tests {
         }
         #expect(editView.string == externalYaml)
 
-        // 5. 新建 config.yaml 保留原名不强加 .md；无后缀新建默认补 .md
-        let createdYaml = try await harness.workspace.createNote(parent: "", name: "config.yaml")
-        #expect(createdYaml.path == "config.yaml")
-        #expect(FileManager.default.fileExists(atPath: harness.vault.appendingPathComponent("config.yaml").path))
+        // 文件夹模式仅允许创建 Markdown 笔记。
+        await #expect(throws: CoreError.self) {
+            try await harness.workspace.createNote(parent: "", name: "config.yaml")
+        }
+        #expect(!FileManager.default.fileExists(atPath: harness.vault.appendingPathComponent("config.yaml").path))
         let createdDefault = try await harness.workspace.createNote(parent: "", name: "plain_note")
         #expect(createdDefault.path == "plain_note.md")
 
@@ -579,12 +602,12 @@ struct M20Tests {
             renamePromptCalled = true
             return .cancel
         }
-        let renamed = try await harness.workspace.renameNoteWithPreview(
-            path: "roadmap.yaml",
-            newName: "plan-renamed.yaml",
-            window: harness.window
-        )
+        await #expect(throws: CoreError.self) {
+            try await harness.workspace.renameNoteWithPreview(
+                path: "roadmap.yaml", newName: "plan-renamed.yaml", window: harness.window
+            )
+        }
         #expect(!renamePromptCalled)
-        #expect(renamed?.path == "plan-renamed.yaml")
+        #expect(FileManager.default.fileExists(atPath: harness.vault.appendingPathComponent("roadmap.yaml").path))
     }
 }

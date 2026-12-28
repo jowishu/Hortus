@@ -184,12 +184,15 @@ struct FileTree: NSViewRepresentable {
             cell.textField?.stringValue = node.entry.name
             cell.imageView?.image = NSImage(systemSymbolName: HortusFile.symbolName(for: node.entry), accessibilityDescription: nil)
             cell.iconKind = node.entry.directory ? .folder : (HortusFile.isMermaid(node.entry.path) ? .diagram : .document)
+            cell.isBrowseOnly = node.entry.isBrowseOnly
             cell.syncAppearance(selected: isRowSelected)
             cell.setAccessibilityLabel(L10n.string("%@, %@", node.entry.name, HortusFile.accessibilityTypeName(for: node.entry)))
-            cell.toolTip = node.entry.path
+            let hint = node.entry.isBrowseOnly ? L10n.string("Only Markdown files can be opened in folder mode.") : nil
+            cell.setAccessibilityHelp(hint)
+            cell.toolTip = hint.map { node.entry.path + "\n" + $0 } ?? node.entry.path
             return cell
         }
-        /// 点选文件夹只更新新建目标（`folderSelection`）；点选笔记打开并把新建目标交回标签选中。
+        /// 选中文件夹或仅供浏览的文件时，保留当前标签并更新树内选中项。
         /// 取消选中同样清空文件夹目标，避免顶栏按钮继续落在旧文件夹。
         func outlineViewSelectionDidChange(_ notification: Notification) {
             guard !updating, let outline = notification.object as? NSOutlineView else { return }
@@ -198,7 +201,7 @@ struct FileTree: NSViewRepresentable {
                 workspace.folderSelection = nil
                 return
             }
-            if node.entry.directory {
+            if node.entry.directory || node.entry.isBrowseOnly {
                 workspace.folderSelection = node.entry.path
             } else {
                 workspace.openNote(node.entry.path)
@@ -221,7 +224,7 @@ struct FileTree: NSViewRepresentable {
             let parent = entry.map { $0.directory ? $0.path : $0.parent } ?? ""
             let menu = NSMenu()
             menu.autoenablesItems = false
-            if let entry, !entry.directory {
+            if let entry, !entry.directory, !entry.isBrowseOnly {
                 let openSplit = NSMenuItem(
                     title: L10n.string("Open in New Split"),
                     action: #selector(openEntryInNewSplit),
@@ -241,7 +244,7 @@ struct FileTree: NSViewRepresentable {
             newFolder.target = self
             newFolder.representedObject = parent
             menu.addItem(newFolder)
-            if let entry {
+            if let entry, !entry.isBrowseOnly {
                 menu.addItem(.separator())
                 let rename = NSMenuItem(title: L10n.string("Rename"), action: #selector(renameEntry), keyEquivalent: "")
                 rename.target = self
@@ -277,7 +280,7 @@ struct FileTree: NSViewRepresentable {
         /// 绝不干扰正文编辑器与终端的删除键。
         func trashSelection(outline: NSOutlineView) -> Bool {
             guard outline.selectedRow >= 0,
-                  let node = outline.item(atRow: outline.selectedRow) as? Node else { return false }
+                  let node = outline.item(atRow: outline.selectedRow) as? Node, !node.entry.isBrowseOnly else { return false }
             workspace.requestTrash(path: node.entry.path)
             return true
         }
@@ -567,10 +570,11 @@ final class FileTreeCellView: NSTableCellView {
     enum IconKind { case folder, diagram, document }
 
     var iconKind: IconKind = .document
+    var isBrowseOnly = false
 
     func syncAppearance(selected: Bool) {
         textField?.font = .systemFont(ofSize: 13, weight: selected ? .medium : .regular)
-        textField?.textColor = .labelColor
+        textField?.textColor = isBrowseOnly && !selected ? .secondaryLabelColor : .labelColor
         imageView?.contentTintColor = switch iconKind {
         case .folder: .controlAccentColor
         case .diagram: ChromePalette.nsFileTreeDiagramTint

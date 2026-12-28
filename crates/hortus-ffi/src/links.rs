@@ -402,6 +402,7 @@ impl VaultHandle {
     pub(crate) fn index_paths(&self, upserted: Vec<String>, removed: Vec<String>) {
         let updates = upserted
             .into_iter()
+            .filter(|path| self.vault.accepts_note(path))
             .map(|path| {
                 let text = if hortus_vault::is_plain_text(&path) {
                     let absolute = self.vault.root().join(&path);

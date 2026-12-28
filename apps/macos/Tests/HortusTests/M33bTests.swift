@@ -47,7 +47,7 @@ struct M33bTests {
             application.configure(application.initial)
             record = application.initial
             workspace = record.workspace
-            context = VaultContext(handle: try core.openVault(path: vault.path))
+            context = VaultContext(handle: try core.openMarkdownVault(path: vault.path))
             application.contexts[context.root] = context
             await workspace.attach(context, state: nil)
             for _ in 0..<150 where workspace.scanning {
@@ -528,6 +528,7 @@ struct M33bTests {
         let fixture = try await MultiPaneFixture(notes: [
             "Alpha.md": "# Alpha Heading\n\nAlpha line with [[Beta]].\n",
             "Beta.md": "# Beta Heading\n\nBeta body content.\n",
+            "Gamma.md": "# Gamma\n",
             "Diagram.mmd": "flowchart TD\n  Start --> End\n",
         ])
         defer { Task { await fixture.cleanup() } }
@@ -542,13 +543,12 @@ struct M33bTests {
         fixture.record.layout.size = [.left: 240, .right: 260]
         TestWindowSupport.present(window)
         TestWindowSupport.setFrameFittingScreenHeight(window, origin: NSPoint(x: 60, y: 60), size: NSSize(width: 1380, height: 760))
-        try await fixture.openAndWait(["Alpha.md", "Beta.md", "Diagram.mmd"])
+        try await fixture.openAndWait(["Alpha.md", "Beta.md", "Gamma.md"])
         #expect(ws.splitTabRight("Beta.md"))
         try await settle(window, ms: 380)
 
         let docA = try #require(ws.tabs.first(where: { $0.path == "Alpha.md" })?.document)
         let docB = try #require(ws.tabs.first(where: { $0.path == "Beta.md" })?.document)
-        let docMmd = try #require(ws.tabs.first(where: { $0.path == "Diagram.mmd" })?.document)
 
         // 两栏均切为 Markdown 编辑态 -> 必须仅焦点分栏显示唯一 1 条顶部格式栏
         docA.reading = false
@@ -602,13 +602,10 @@ struct M33bTests {
         #expect(sel?.path == "Beta.md")
         fakeEmbedded.removeFromSuperview()
 
-        // 切到栏 1 激活非 Markdown（Diagram.mmd）-> 顶栏唯一 </> 必须隐藏，切回 Markdown 重新显示
-        ws.focusPane(ws.panes[0].id, selecting: "Diagram.mmd")
-        try await settle(window, ms: 260)
-        let hasSourceForMmd = window.toolbar?.items.contains { $0.itemIdentifier == ShellToolbarController.ItemID.sourceMode } ?? false
-        #expect(!hasSourceForMmd)
-        #expect(!ws.canToggleSourceMode)
-        _ = docMmd
+        ws.openNote("Diagram.mmd")
+        #expect(ws.selected == "Beta.md")
+        #expect(!ws.canOpenNoteInNewSplit("Diagram.mmd"))
+        #expect(ws.tabs.count == 3)
 
         ws.focusPane(ws.panes[1].id, selecting: "Beta.md")
         try await settle(window, ms: 260)
@@ -700,6 +697,7 @@ struct M33bTests {
         let fixture = try await MultiPaneFixture(notes: [
             "First.md": "# First\n",
             "Second.md": "# Second\n",
+            "Other.pdf": "sample",
         ])
         defer { Task { await fixture.cleanup() } }
         let ws = fixture.workspace
@@ -727,6 +725,12 @@ struct M33bTests {
             ))
             return try #require(coordinator.menu(for: event, outline: outline))
         }
+
+        let otherRow = outline.row(forItem: coordinator.nodes["Other.pdf"])
+        try #require(otherRow >= 0)
+        let otherMenu = try menuForRow(otherRow)
+        #expect(otherMenu.items.map(\.title) == [L10n.string("New Note"), L10n.string("New Folder")])
+        #expect(ws.tabs.isEmpty)
 
         // 空工作区：Open in New Split 必须启用
         ws.liveAvailableSplitWidth = { 800 }

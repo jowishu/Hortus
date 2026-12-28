@@ -908,6 +908,10 @@ final class MediaView: NSView, @preconcurrency QLPreviewPanelDataSource {
     }
     var onImageDisplayed: (() -> Void)?
     private var image: CGImage?
+    private(set) var imageFrame = CGRect.zero
+    private(set) var imageCaption: (text: NSAttributedString, frame: CGRect)?
+    private static let captionOptions: NSString.DrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
+    private static func captionFontSize(_ size: Double) -> CGFloat { max(11, size * 0.85) }
     private var decoding: Task<Void, Never>?
     nonisolated(unsafe) private var watchSubscriptions: [MediaFileWatchHub.Subscription] = []
     private var previewItem: NSURL?
@@ -949,7 +953,31 @@ final class MediaView: NSView, @preconcurrency QLPreviewPanelDataSource {
         } else if prepared.imageSize.width > 0 {
             let maximum = min(width, block.imageWidth.map(Double.init) ?? width)
             let scale = min(1, maximum / prepared.imageSize.width)
-            preferredSize = CGSize(width: min(maximum, prepared.imageSize.width), height: prepared.imageSize.height * scale + 12)
+            let pixels = CGSize(width: min(maximum, prepared.imageSize.width), height: prepared.imageSize.height * scale)
+            var contentWidth = pixels.width
+            var contentHeight = pixels.height
+            let caption = block.imageAlt.trimmingCharacters(in: .whitespacesAndNewlines)
+            // Wiki 嵌入的替代文本可能只是文件名或尺寸参数。
+            if !block.imageWiki, !caption.isEmpty {
+                let font = AppFonts.bodyFont(family: bodyFont, size: Self.captionFontSize(size))
+                let paragraph = NSMutableParagraphStyle()
+                paragraph.alignment = .center
+                paragraph.lineBreakMode = .byWordWrapping
+                let text = NSAttributedString(string: caption, attributes: [
+                    .font: font, .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: paragraph
+                ])
+                // 小图标也要能容纳一行文字，图片与图注保持同一中轴。
+                contentWidth = max(pixels.width, min(width, font.pointSize * 8))
+                let measured = text.boundingRect(
+                    with: CGSize(width: contentWidth, height: .greatestFiniteMagnitude),
+                    options: Self.captionOptions
+                )
+                let frame = CGRect(x: 0, y: ceil(pixels.height) + 6, width: contentWidth, height: ceil(measured.height))
+                imageCaption = (text, frame)
+                contentHeight = frame.maxY
+            }
+            imageFrame = CGRect(x: (contentWidth - pixels.width) / 2, y: 0, width: pixels.width, height: pixels.height)
+            preferredSize = CGSize(width: contentWidth, height: contentHeight + 12)
         } else {
             let height: Double = prepared.reason.hasPrefix("embed.") ? 36 : prepared.reason == "image.remote" ? 84 : 64
             preferredSize = CGSize(width: width, height: height)
@@ -1016,6 +1044,8 @@ final class MediaView: NSView, @preconcurrency QLPreviewPanelDataSource {
             return true
         }
         if abs(renderWidth - width) < 0.25 { return true }
+        // 窄窗口内的小图注可能随可用宽度重新换行。
+        if imageCaption != nil, min(renderWidth, width) < Self.captionFontSize(size) * 8 { return false }
         // 宽度变化不影响未溢出的静态图片缩放尺寸时直接复用，避免重开关文件监听器。
         guard !a.imagePath.isEmpty, prepared.reason.isEmpty, prepared.imageSize.width > 0 else { return false }
         let explicitWidth = a.imageWidth ?? 0
@@ -1314,9 +1344,12 @@ final class MediaView: NSView, @preconcurrency QLPreviewPanelDataSource {
         guard prepared.block.columns.isEmpty, embeddedCard == nil else { return }
         if let image, let context = NSGraphicsContext.current?.cgContext {
             context.saveGState()
-            context.translateBy(x: 0, y: preferredSize.height - 12); context.scaleBy(x: 1, y: -1)
-            context.draw(image, in: CGRect(x: 0, y: 0, width: preferredSize.width, height: preferredSize.height - 12))
+            context.translateBy(x: 0, y: imageFrame.height); context.scaleBy(x: 1, y: -1)
+            context.draw(image, in: imageFrame)
             context.restoreGState()
+            if let imageCaption {
+                imageCaption.text.draw(with: imageCaption.frame, options: Self.captionOptions)
+            }
         } else {
             let block = prepared.block
             let reason = decodeFailed ? (block.imagePath.lowercased().hasSuffix(".svg") ? "image.svg_unsupported" : "image.decode_failed") : prepared.reason

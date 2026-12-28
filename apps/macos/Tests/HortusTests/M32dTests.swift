@@ -186,9 +186,8 @@ struct M32dTests {
         check(note: true, markdown: true, formatCount: 8)
         document.formatToolbarState.update(isEditingTableCell: false)
         workspace.openNote("note.txt")
-        try await settle { workspace.current?.document?.isPlainText == true }
-        workspace.current?.document?.reading = false
-        check(note: true, markdown: false, formatCount: 0)
+        #expect(workspace.selected == "note.md")
+        check(note: true, markdown: true, formatCount: 25)
 
         await app.openExternalURLs([loneMarkdown])
         let standalone = try #require(app.activeStandalone)

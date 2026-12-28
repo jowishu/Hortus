@@ -1,4 +1,4 @@
-use hortus_vault::{Batch, Entry, Vault};
+use hortus_vault::{Batch, Entry, Vault, VaultMode};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
@@ -35,6 +35,72 @@ fn initial(vault: &Vault) -> BTreeMap<String, Entry> {
         .flat_map(|b| b.upserted)
         .map(|e| (e.path.clone(), e))
         .collect()
+}
+
+#[test]
+fn markdown_folder_lists_other_files_without_opening_or_modifying_them() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    fs::create_dir(root.join("assets")).unwrap();
+    for name in [
+        "guide.MD",
+        "notes.txt",
+        "diagram.mmd",
+        "LICENSE",
+        ".private.md",
+    ] {
+        fs::write(root.join(name), "sample").unwrap();
+    }
+    fs::write(root.join("assets/picture.png"), [0xff, 0, 0x80]).unwrap();
+    fs::File::create(root.join("large.csv"))
+        .unwrap()
+        .set_len(hortus_vault::PLAIN_TEXT_MAX_BYTES + 1)
+        .unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(root.join("guide.MD"), root.join("link.md")).unwrap();
+    let vault = Vault::open_with_mode(root, VaultMode::MarkdownOnly).unwrap();
+    let entries = initial(&vault);
+    assert!(entries["assets"].directory);
+    assert!(!entries.contains_key(".private.md"));
+    assert!(!entries.contains_key("link.md"));
+    for name in [
+        "notes.txt",
+        "diagram.mmd",
+        "LICENSE",
+        "assets/picture.png",
+        "large.csv",
+    ] {
+        assert!(!entries[name].directory);
+        assert!(vault.read_note(name).is_err());
+        assert!(vault.rename_entry(name, "changed.md").is_err());
+        assert!(vault.resolve_trash_target(name).is_err());
+    }
+    assert_eq!(vault.read_note("guide.MD").unwrap(), "sample");
+    assert!(vault.rename_entry("guide.MD", "guide.txt").is_err());
+    assert!(vault.create_note("", "unsafe.json").is_err());
+    assert_eq!(vault.create_note("", "new").unwrap().path, "new.md");
+    assert_eq!(
+        vault
+            .rename_entry("guide.MD", "guide.markdown")
+            .unwrap()
+            .path,
+        "guide.markdown"
+    );
+
+    fs::write(root.join("assets/new.pdf"), b"test").unwrap();
+    wait(&vault, |batches| {
+        batches
+            .iter()
+            .flat_map(|b| &b.upserted)
+            .any(|e| e.path == "assets/new.pdf")
+    });
+    fs::remove_file(root.join("assets/new.pdf")).unwrap();
+    wait(&vault, |batches| {
+        batches
+            .iter()
+            .flat_map(|b| &b.removed)
+            .any(|path| path == "assets/new.pdf")
+    });
 }
 
 #[test]
@@ -82,6 +148,9 @@ fn external_create_delete_rename_move_and_content_are_incremental_within_one_sec
     let dir = TempDir::new().unwrap();
     fs::create_dir(dir.path().join("destination")).unwrap();
     fs::write(dir.path().join("untouched.md"), "untouched").unwrap();
+    // 等待 macOS 合并并投递准备阶段的创建事件，避免算作监听启动后的改动。
+    #[cfg(target_os = "macos")]
+    thread::sleep(Duration::from_millis(250));
     let vault = Vault::open(dir.path()).unwrap();
     let mut tree = initial(&vault);
     let mut change = |action: &dyn Fn(), added: &[&str], removed: &[&str]| {
@@ -264,6 +333,9 @@ fn note_reads_cannot_escape_the_vault_or_follow_symlink_cycles() {
 fn blocking_batches_deliver_scan_and_changes_and_close_wakes_all_waiters() {
     let dir = TempDir::new().unwrap();
     fs::write(dir.path().join("initial.md"), "initial").unwrap();
+    // 等待 macOS 合并并投递准备阶段的创建事件，避免算作监听启动后的改动。
+    #[cfg(target_os = "macos")]
+    thread::sleep(Duration::from_millis(250));
     let vault = Arc::new(Vault::open(dir.path()).unwrap());
     let (tx, rx) = mpsc::channel();
     let reader_vault = vault.clone();

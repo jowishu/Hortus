@@ -188,7 +188,7 @@ struct M17Tests {
         workspace.openNote("b.md")
         workspace.openNote("chart.mmd")
         for _ in 0..<400 {
-            if workspace.tabs.count == 3 && workspace.tabs.allSatisfy({ !$0.loading && $0.document != nil }) { break }
+            if workspace.tabs.count == 2 && workspace.tabs.allSatisfy({ !$0.loading && $0.document != nil }) { break }
             try await Task.sleep(for: .milliseconds(10))
         }
         try #require(workspace.tabs.allSatisfy { $0.document != nil })
@@ -199,13 +199,8 @@ struct M17Tests {
         TestWindowSupport.present(window)
         let toolbar = try #require(window.toolbar)
 
-        // .mmd 文件不支持源码模式切换
-        workspace.selected = "chart.mmd"
-        #expect(!workspace.canToggleSourceMode)
-        await workspace.toggleCurrentSourceMode()
-        #expect(workspace.current?.document?.sourceMode == false)
-        try await Task.sleep(for: .milliseconds(180))
-        #expect(!toolbar.items.contains { $0.itemIdentifier.rawValue == "source-mode" })
+        #expect(!workspace.tabs.contains { $0.path == "chart.mmd" })
+        #expect(workspace.canToggleSourceMode)
 
         // 阅读态下按 ⌘/ 保持阅读态并切入只读源码模式
         workspace.selected = "a.md"

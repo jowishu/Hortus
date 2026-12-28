@@ -1756,6 +1756,7 @@ struct NoteText: NSViewRepresentable {
                             old.range != new.range
                                 || old.prepared.reason != new.prepared.reason
                                 || old.prepared.block.columns != new.prepared.block.columns
+                                || old.prepared.block.imageAlt != new.prepared.block.imageAlt
                                 || abs(old.prepared.imageSize.width - new.prepared.imageSize.width) > 0.5
                                 || abs(old.prepared.imageSize.height - new.prepared.imageSize.height) > 0.5
                                 || old.prepared.math.count != new.prepared.math.count

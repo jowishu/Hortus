@@ -59,9 +59,15 @@ final class ApplicationWorkspace {
     var codeFont: String?
     var terminalFont: String?
     var defaultView = "reading"
+    private(set) var writing = defaultWritingSettings()
+
+    func applyWritingSettings(_ settings: WritingSettingsInfo) {
+        writing = settings
+        ReadingColumnLayout.writing = settings
+    }
     /// Finder 同款顶栏控件下方文字标签开关（默认关闭，仅图标态）；通过 macOS `UserDefaults` 持久化。
     var showToolbarLabels = false
-    /// 底部 Markdown 格式工具栏用户显隐开关（缺省开启 `true`）；通过 macOS `UserDefaults` 持久化，主窗与单文件窗同步。
+    /// 顶部 Markdown 格式工具栏用户显隐开关（缺省开启 `true`）；通过 macOS `UserDefaults` 持久化，主窗与单文件窗同步。
     var showFormatToolbar = true
     var agentProfiles: [StructuredAgentProfileInfo] = []
     var apiAgentProfiles: [ApiAgentProfileInfo] = []
@@ -228,6 +234,7 @@ final class ApplicationWorkspace {
                 (
                     layout: Result<String?, Error> { try service.layoutJson() },
                     session: Result<String, Error> { try service.sessionJson() },
+                    writing: (try? service.writingSettings()) ?? defaultWritingSettings(),
                     colorScheme: Result<String, Error> { try service.colorScheme() },
                     readingWidth: Result<Double?, Error> { try service.readingWidth() },
                     fontSize: Result<Double, Error> { try service.fontSize() },
@@ -240,6 +247,7 @@ final class ApplicationWorkspace {
                 )
             }.value
 
+            self.applyWritingSettings(loaded.writing)
             do {
                 self.applyColorScheme(try loaded.colorScheme.get())
             } catch {

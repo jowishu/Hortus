@@ -2247,6 +2247,11 @@ final class Workspace {
             await document.saveNow()
             guard !document.dirty, document.issue != .saveFailed, document.issue != .conflict else { return }
         }
+        if application?.writing.preserveCursorPosition == false {
+            document.sourceAnchor = 0
+            document.sourceSelectionLength = 0
+            document.sourceAnchorViewportOffset = nil
+        }
         document.reading.toggle(); scheduleSessionSave()
         #if DEBUG && HORTUS_DEBUG_INSPECTION
         if AnchorInspection.isActive {

@@ -94,6 +94,7 @@ struct ReadingText: NSViewRepresentable {
         private var inFlightKey: RefreshKey?
         private var refreshQueued = false
         private var forcedGeneration: UInt64 = 0
+        private var appliedTypographyRevision = -1
         private var width = 0.0
         private var dark = false
         private var increasedContrast = false
@@ -328,6 +329,7 @@ struct ReadingText: NSViewRepresentable {
             let began = ProcessInfo.processInfo.systemUptime
             if firstRefreshStartedAt == 0 { firstRefreshStartedAt = began }
             let themeChanged = self.dark != dark || self.increasedContrast != contrast
+                || appliedTypographyRevision != ReadingColumnLayout.typographyRevision
                 || size != input.fontSize || bodyFont != input.bodyFont || codeFont != input.codeFont
                 || scrollerStyle != view.formulaScrollerStyle
             let oldRendered = rendered
@@ -460,6 +462,7 @@ struct ReadingText: NSViewRepresentable {
             }
             // 阅读模型的 text 是显示文本；源码、任务与知识偏移必须用同一修订的快照原文。
             let live = result.snapshot?.text ?? input.document.text
+            appliedTypographyRevision = ReadingColumnLayout.typographyRevision
             self.width = width; self.dark = dark; self.increasedContrast = view.increasedContrast
             size = input.fontSize; bodyFont = input.bodyFont; codeFont = input.codeFont; source = live
             input.document.adoptReadingText(live, revision: result.model.revision)

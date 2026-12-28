@@ -538,7 +538,7 @@ struct M28Tests {
 
         let paths = (1...12).map { "note-\($0).md" }
         let narrowTabs = TopbarTabsLayout.visibleTabs(paths: paths, selected: "note-6.md", availableWidth: 260)
-        let wideTabs = TopbarTabsLayout.visibleTabs(paths: paths, selected: "note-6.md", availableWidth: 1200)
+        let wideTabs = TopbarTabsLayout.visibleTabs(paths: paths, selected: "note-6.md", availableWidth: 2000)
         #expect(narrowTabs.showsOverflow)
         #expect(narrowTabs.visiblePaths.contains("note-6.md"))
         #expect(!wideTabs.showsOverflow)
@@ -610,7 +610,6 @@ struct M28Tests {
             ShellToolbarController.ItemID.leftPanel,
             .sidebarTrackingSeparator,
             .flexibleSpace,
-            .flexibleSpace,
             .inspectorTrackingSeparator,
             ShellToolbarController.ItemID.rightPanel,
             .flexibleSpace,
@@ -635,7 +634,6 @@ struct M28Tests {
         #expect(collapsedIDs == [
             ShellToolbarController.ItemID.leftPanel,
             .sidebarTrackingSeparator,
-            .flexibleSpace,
             .flexibleSpace,
             .inspectorTrackingSeparator,
             ShellToolbarController.ItemID.rightPanel,

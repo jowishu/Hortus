@@ -486,7 +486,7 @@ struct M33bTests {
         )
         #expect(shrunkMetrics["window_constraints_reported"] as? Int == 0)
 
-        // 折叠侧栏 + 2 栏多标签溢出（每栏 7 个标签，7×56+6×2+6 = 410 pt > 每栏可用轨宽）：每栏独立 >= 56 pt + 各自 ▾ 菜单仅列本栏标签
+        // 折叠侧栏 + 2 栏多标签溢出（每栏 6 或 7 个标签）：每栏独立 160 pt + 各自 ▾ 菜单仅列本栏标签
         ws.closeTab("Note2.md")
         for _ in 0..<80 where ws.tabs.contains(where: { $0.path == "Note2.md" }) {
             try await Task.sleep(for: .milliseconds(15))
@@ -509,7 +509,7 @@ struct M33bTests {
         #expect(overflowMetrics["crosses_seam"] as? Bool == false)
         #expect(overflowMetrics["overlaps_source_mode"] as? Bool == false)
         #expect(overflowMetrics["overlaps_read_edit"] as? Bool == false)
-        #expect((overflowMetrics["min_tab_slot_width"] as? CGFloat ?? 0) >= 55.5)
+        #expect(abs((overflowMetrics["min_tab_slot_width"] as? CGFloat ?? 0) - ChromeMetrics.topbarTabWidth) <= 0.5)
 
         let toolbarViews = (window.toolbar?.visibleItems ?? []).compactMap(\.view).flatMap(descendants)
         let pickers = toolbarViews.compactMap { $0 as? EditorTabPickerButton }
@@ -521,7 +521,7 @@ struct M33bTests {
         }
     }
 
-    // MARK: - A3 焦点全链路路由、底部格式栏唯一、EditorFind / SendToTerminal / Agent 与拖拽保留撤销栈
+    // MARK: - A3 焦点全链路路由、顶部格式栏唯一、EditorFind / SendToTerminal / Agent 与拖拽保留撤销栈
 
     @Test func focusRoutingMenusAndSameWindowPlusM21TabDragPreserveDocumentAndUndoStack() async throws {
         TestWindowSupport.ensureBackgroundHost()
@@ -550,7 +550,7 @@ struct M33bTests {
         let docB = try #require(ws.tabs.first(where: { $0.path == "Beta.md" })?.document)
         let docMmd = try #require(ws.tabs.first(where: { $0.path == "Diagram.mmd" })?.document)
 
-        // 两栏均切为 Markdown 编辑态 -> 必须仅焦点分栏显示唯一 1 条底部格式栏
+        // 两栏均切为 Markdown 编辑态 -> 必须仅焦点分栏显示唯一 1 条顶部格式栏
         docA.reading = false
         docB.reading = false
         try #require(ws.panes.count >= 2)
@@ -569,6 +569,8 @@ struct M33bTests {
         #expect(formatBars1.count == 1)
         let formatBar1 = try #require(formatBars1.first)
         #expect(formatBar1.identifier?.rawValue == "format-toolbar-pane-" + ws.panes[0].id.uuidString)
+        let scrollA = try #require(viewA.enclosingScrollView)
+        #expect(formatBar1.convert(formatBar1.bounds, to: nil).minY >= scrollA.convert(scrollA.bounds, to: nil).maxY - 1)
 
         // 点击/聚焦栏 2 的 DiagramTextView -> 立即切焦至栏 2，格式栏、EditorFind、Agent 上下文全部切换至 Beta.md
         #expect(window.makeFirstResponder(viewB))
@@ -584,6 +586,8 @@ struct M33bTests {
         #expect(formatBars2.count == 1)
         let formatBar2 = try #require(formatBars2.first)
         #expect(formatBar2.identifier?.rawValue == "format-toolbar-pane-" + ws.panes[1].id.uuidString)
+        let scrollB = try #require(viewB.enclosingScrollView)
+        #expect(formatBar2.convert(formatBar2.bounds, to: nil).minY >= scrollB.convert(scrollB.bounds, to: nil).maxY - 1)
 
         // 校验选区归属隔离：把未聚焦栏 1 的内嵌模拟视图作为 firstResponder，SendToTerminalSelection 绝不能误取旧栏选区
         let fakeEmbedded = DiagramTextView(frame: NSRect(x: 0, y: 0, width: 100, height: 40))

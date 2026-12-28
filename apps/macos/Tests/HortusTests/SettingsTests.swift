@@ -39,6 +39,56 @@ struct SettingsTests {
         #expect(view.font.fontName == NSFont.monospacedSystemFont(ofSize: 21, weight: .regular).fontName)
     }
 
+    @Test func writingPreferencesSaveReloadAndRespectConfigConflicts() async throws {
+        let original = ReadingColumnLayout.writing
+        let width = ReadingColumnLayout.configuredWidth
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            ReadingColumnLayout.writing = original
+            ReadingColumnLayout.configuredWidth = width
+            try? FileManager.default.removeItem(at: root)
+        }
+        let config = root.appendingPathComponent("config")
+        let core = try WorkspaceCore.inDirectories(config: config.path, cache: root.appendingPathComponent("cache").path)
+        let url = config.appendingPathComponent("config.toml")
+        try "font_size = 15.0\n# keep this\n[other]\nflag = true\n".write(to: url, atomically: true, encoding: .utf8)
+        let app = ApplicationWorkspace()
+        await app.bootstrapCoreIfNeeded(core: core)
+        let model = SettingsModel(application: app)
+        await model.load()
+        #expect(model.writing == defaultWritingSettings())
+        model.readingWidthText = "860"
+        model.writing.lineHeight = 1.9
+        model.writing.paragraphSpacing = 13
+        model.writing.scrollPastEnd = false
+        model.writing.scrollPastEndRatio = 0.65
+        model.writing.typewriterMode = true
+        model.writing.quitOnLastWindowClose = true
+        model.writing.standaloneDefaultView = "reading"
+        model.writing.preserveCursorPosition = false
+        let expected = model.writing
+        #expect(app.writing != expected)
+        #expect(await model.save())
+        #expect(app.writing == expected)
+        #expect(try core.writingSettings() == expected)
+        #expect(ReadingColumnLayout.writing == expected)
+        let saved = try String(contentsOf: url, encoding: .utf8)
+        #expect(saved.contains("# keep this"))
+        #expect(saved.contains("flag = true"))
+        let fresh = SettingsModel(application: app)
+        await fresh.load()
+        #expect(fresh.writing == expected)
+        #expect(fresh.readingWidthText == "860")
+        try (saved + "\n# changed externally\n").write(to: url, atomically: true, encoding: .utf8)
+        fresh.writing.lineHeight = 1.2
+        #expect(await fresh.save() == false)
+        #expect(fresh.conflict)
+        #expect(app.writing == expected)
+        let delegate = AppDelegate()
+        delegate.application = app
+        #expect(delegate.applicationShouldTerminateAfterLastWindowClosed(NSApplication.shared))
+    }
+
     @Test func settingsFontValidationCoversBounds() {
         let model = SettingsModel(application: ApplicationWorkspace())
         model.fontSize = 9

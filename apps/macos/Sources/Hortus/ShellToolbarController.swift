@@ -783,8 +783,7 @@ final class ShellToolbarController: NSObject, NSToolbarDelegate {
                 hostMinX = actualHost.minX
                 hostWidth = actualHost.width
             } else {
-                let centeredOffset = max(0, (readEditLeadingEdge - sourceTrailingEdge - editorTabsWidth) / 2)
-                hostMinX = sourceTrailingEdge + centeredOffset
+                hostMinX = sourceTrailingEdge
                 hostWidth = editorTabsWidth
                 if observedWindow != nil {
                     needsPostLayoutSlotSync = true
@@ -825,10 +824,8 @@ final class ShellToolbarController: NSObject, NSToolbarDelegate {
         guard !tabs.isEmpty else { return 0 }
         let horizontalInset = TopbarTabsLayout.outerInset
         let innerBudget = max(1, maxBudget - horizontalInset * 2)
-        if tabs.count == 1, let only = tabs.first {
-            let font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
-            let titleWidth = ceil((only.title as NSString).size(withAttributes: [.font: font]).width)
-            let single = TopbarTabsLayout.singleTabWidth(availableWidth: innerBudget, titleWidth: titleWidth)
+        if tabs.count == 1 {
+            let single = TopbarTabsLayout.singleTabWidth(availableWidth: innerBudget)
             return min(maxBudget, single + horizontalInset * 2)
         }
         let rail = TopbarTabsLayout.multiRailWidth(tabCount: tabs.count, availableWidth: innerBudget)
@@ -884,21 +881,14 @@ final class ShellToolbarController: NSObject, NSToolbarDelegate {
             }
         )
 
-        // 2. 中间正文列区间 (sidebarSepIndex ..< inspectorSepIndex)：保持双 .flexibleSpace 稳定居中
+        // 2. 中间正文列区间 (sidebarSepIndex ..< inspectorSepIndex)：仅在标签右侧保留弹性间距
         reconcilePresence(ItemID.sourceMode, want: desired.showsSourceMode) { items in
             items.firstIndex { $0.itemIdentifier == .sidebarTrackingSeparator }.map { $0 + 1 }
         }
         reconcilePresence(ItemID.editorTabs, want: desired.showsEditorTabs) { items in
-            guard let sIdx = items.firstIndex(where: { $0.itemIdentifier == .sidebarTrackingSeparator }),
-                  let iIdx = items.firstIndex(where: { $0.itemIdentifier == .inspectorTrackingSeparator }),
-                  sIdx < iIdx else { return nil }
-            let centerFlex = items.indices.filter {
-                $0 > sIdx && $0 < iIdx && items[$0].itemIdentifier == .flexibleSpace
+            items.firstIndex { $0.itemIdentifier == .sidebarTrackingSeparator }.map {
+                $0 + (desired.showsSourceMode ? 2 : 1)
             }
-            if let firstFlex = centerFlex.first {
-                return firstFlex + 1
-            }
-            return iIdx
         }
         reconcilePresence(ItemID.readEditToggle, want: desired.showsReadEditToggle) { items in
             items.firstIndex { $0.itemIdentifier == .inspectorTrackingSeparator }
@@ -1104,7 +1094,6 @@ final class ShellToolbarController: NSObject, NSToolbarDelegate {
         if desired.showsSourceMode {
             ids.append(ItemID.sourceMode)
         }
-        ids.append(.flexibleSpace)
         if desired.showsEditorTabs {
             ids.append(ItemID.editorTabs)
         }

@@ -274,6 +274,36 @@ struct M23Tests {
 
     // MARK: - A2. 默认编辑态、全能力复用、纯内存专注、直解图片、高亮与菜单路由
 
+    @Test func standaloneDefaultViewAndCursorPreferenceApplyToNewFiles() async throws {
+        let previous = ReadingColumnLayout.writing
+        let fixture = try M23Fixture()
+        defer { ReadingColumnLayout.writing = previous; fixture.cleanup() }
+        let note = try fixture.writeFile("one.md", "第一段内容。\n\n第二段内容。")
+        let config = fixture.configDir.appendingPathComponent("config.toml")
+        try "font_size = 15.0\nstandalone_default_view = 'reading'\ndefault_view = 'editing'\npreserve_cursor_position = false\n"
+            .write(to: config, atomically: true, encoding: .utf8)
+        let app = try await fixture.makeApplication()
+        #expect(app.defaultView == "editing")
+        _ = await app.openExternalURLs([note], presentAlerts: false)
+        let single = try #require(app.standaloneRecords.first)
+        #expect(single.document.reading)
+        try await settle { single.textView?.readingCoordinator?.model != nil }
+        let reading = try #require(single.textView)
+        reading.readingCoordinator?.reveal(source: 4)
+        await single.toggleCurrentView()
+        #expect(!single.document.reading)
+        #expect(single.document.sourceAnchor == 0)
+        try await settle { single.textView?.isEditable == true }
+        let editor = try #require(single.textView)
+        editor.setSelectedRange(NSRange(location: 5, length: 0))
+        await single.toggleCurrentView()
+        #expect(single.document.reading)
+        #expect(single.document.sourceAnchor == 0)
+        #expect(single.document.sourceAnchorViewportOffset == nil)
+        await app.closeStandaloneAfterPromotion(single)
+        await fixture.shutdown(app)
+    }
+
     @Test func standaloneOpensAllKindsInEditingModeWithHighlightingImagesOutlineFocusAndNoLinkCompletion() async throws {
         let fixture = try M23Fixture()
         defer { fixture.cleanup() }

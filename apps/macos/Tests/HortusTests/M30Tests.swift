@@ -342,19 +342,19 @@ struct M30Tests {
 
     }
 
-    // MARK: - A3: 自动变窄玻璃标签轨道、阅读态只读源码与独立窗对称
+    // MARK: - A3: 固定宽度玻璃标签轨道、阅读态只读源码与独立窗对称
 
-    @Test func a3AutoShrinkingGlassTabRailNeverOverflowsAndReclaimsInactiveCloseWidth() async throws {
+    @Test func a3FixedWidthGlassTabRailNeverOverflowsAndReclaimsInactiveCloseWidth() async throws {
         _ = NSApplication.shared
 
-        // 1. 纯算法契约：任意标签数量与宽度下永不溢出横滚，单枚上限 240 pt
+        // 1. 纯算法契约：任意标签数量与宽度下永不溢出横滚，单枚宽度 160 pt
         for available: CGFloat in [240, 420, 640, 960] {
             for count in [2, 3, 6, 10, 16] {
                 let paths = (1...count).map { "note-\($0)" }
                 let layout = TopbarTabsLayout.visibleTabs(paths: paths, selected: paths.last, availableWidth: available)
-                #expect(layout.showsOverflow == (CGFloat(count * 58 + 4) > available))
+                #expect(layout.showsOverflow == (CGFloat(count * 162 + 4) > available))
                 #expect(layout.visiblePaths.last == paths.last)
-                #expect(layout.tabWidth >= 56 && layout.tabWidth <= ChromeMetrics.topbarMultiTabMaxWidth)
+                #expect(layout.tabWidth == ChromeMetrics.topbarTabWidth)
                 let n = CGFloat(layout.visiblePaths.count)
                 let total = n * layout.tabWidth + 6 + (n - 1) * 2 + (layout.showsOverflow ? 32 : 0)
                 #expect(total <= available + 0.01)
@@ -367,7 +367,7 @@ struct M30Tests {
         #expect(!TopbarTabsLayout.reservesInlineCloseSlot(tabWidth: 70, isSingle: false, isActive: false))
         #expect(TopbarTabsLayout.reservesInlineCloseSlot(tabWidth: 200, isSingle: true, isActive: true))
 
-        // 3. 真实挂载 6 标签 EditorTabs：零 NSScrollView，6 枚标签全部等比收入 420 pt 内
+        // 3. 真实挂载 6 标签 EditorTabs：零 NSScrollView，420 pt 内保留两枚标签与完整菜单
         let workspace = Workspace()
         workspace.tabs = (1...6).map { NoteTab(path: "chapter-\($0)-long-title.md", loading: false) }
         workspace.selected = "chapter-2-long-title.md"
@@ -391,7 +391,10 @@ struct M30Tests {
         let views = allSubviews(in: host)
         #expect(views.compactMap { $0 as? NSScrollView }.isEmpty, "统一玻璃标签轨道不得包含横向滚动容器")
         let buttons = views.compactMap { $0 as? TabDragButton.Button }
-        #expect(buttons.count == 6)
+        #expect(buttons.count == 2)
+        #expect(buttons.contains { $0.path == workspace.selected })
+        let picker = try #require(views.compactMap { $0 as? EditorTabPickerButton }.first)
+        #expect(picker.tabMenu().items.count == 6)
         for button in buttons {
             let rect = button.convert(button.bounds, to: host)
             #expect(rect.minX >= -0.5 && rect.maxX <= 420.5)

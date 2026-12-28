@@ -63,7 +63,7 @@ struct M22Tests {
         #expect(TopbarTabsLayout.mode(tabCount: 0) == .empty)
         #expect(TopbarTabsLayout.itemStates(paths: [], selected: nil, hovered: nil).isEmpty)
 
-        // 2. 1 标签（单标签居中态）
+        // 2. 1 标签（单标签靠左）
         #expect(TopbarTabsLayout.mode(tabCount: 1) == .single)
         let singleIdle = TopbarTabsLayout.itemStates(paths: ["a.md"], selected: "a.md", hovered: nil)
         #expect(singleIdle.count == 1)
@@ -76,13 +76,8 @@ struct M22Tests {
         #expect(singleHovered[0].showsCapsuleSurface)
         #expect(singleHovered[0].showsCloseButton, "单标签悬停时柔和浮现关闭按钮")
 
-        // 单标签宽度：常规空间落入 180...340 pt，窄空间自适应收缩
-        let shortSingle = TopbarTabsLayout.singleTabWidth(availableWidth: 800, titleWidth: 64)
-        let longSingle = TopbarTabsLayout.singleTabWidth(availableWidth: 800, titleWidth: 420)
-        let narrowSingle = TopbarTabsLayout.singleTabWidth(availableWidth: 150, titleWidth: 100)
-        #expect((ChromeMetrics.topbarSingleTabMinWidth...ChromeMetrics.topbarSingleTabMaxWidth).contains(shortSingle))
-        #expect(longSingle == ChromeMetrics.topbarSingleTabMaxWidth)
-        #expect(narrowSingle == 150)
+        #expect(TopbarTabsLayout.singleTabWidth(availableWidth: 800) == 160)
+        #expect(TopbarTabsLayout.singleTabWidth(availableWidth: 150) == 150)
 
         // 3. 多标签（激活胶囊 / 非激活透明 / 极淡分隔线 / 悬停隐去邻近分隔线）
         let paths = ["a.md", "b.md", "c.md", "d.md"]
@@ -103,20 +98,20 @@ struct M22Tests {
         #expect(!multiHoverB[1].showsLeadingSeparator)
         #expect(multiHoverB[1].showsCloseButton)
 
-        // 多标签 Safari 自动等比变窄（永不溢出横滚）
+        // 多标签保持固定宽度，空间不足时保留当前标签和下拉菜单
         let fitsFour = TopbarTabsLayout.visibleTabs(paths: paths, selected: paths.first, availableWidth: 800)
         #expect(!fitsFour.showsOverflow)
-        #expect(fitsFour.tabWidth > 180 && fitsFour.tabWidth <= ChromeMetrics.topbarMultiTabMaxWidth)
+        #expect(fitsFour.tabWidth == ChromeMetrics.topbarTabWidth)
 
         let fitsTwo = TopbarTabsLayout.visibleTabs(paths: Array(paths.prefix(2)), selected: paths.first, availableWidth: 800)
         #expect(!fitsTwo.showsOverflow)
-        #expect(fitsTwo.tabWidth == ChromeMetrics.topbarMultiTabMaxWidth)
+        #expect(fitsTwo.tabWidth == ChromeMetrics.topbarTabWidth)
 
         let twelve = (1...12).map { "note-\($0).md" }
         let shrunkTwelve = TopbarTabsLayout.visibleTabs(paths: twelve, selected: twelve.last, availableWidth: 500)
         #expect(shrunkTwelve.showsOverflow)
-        #expect(shrunkTwelve.visiblePaths == Array(twelve.suffix(8)))
-        #expect(shrunkTwelve.tabWidth == 56)
+        #expect(shrunkTwelve.visiblePaths == Array(twelve.suffix(2)))
+        #expect(shrunkTwelve.tabWidth == ChromeMetrics.topbarTabWidth)
 
         // 4. M21/M33b 右键菜单与 TabDragButton 契约零退化
         let workspace = Workspace()
@@ -250,16 +245,17 @@ struct M22Tests {
 
     @Test func tabRailRecomputesVisibleCapacityWithoutStaleToolbarMeasurements() {
         let paths = (1...16).map { "note-\($0).md" }
-        for width: CGFloat in [260, 420, 900, 931, 932, 1320] {
+        let fullWidth = CGFloat(paths.count) * (ChromeMetrics.topbarTabWidth + 2) + 4
+        for width: CGFloat in [260, 420, 900, fullWidth - 1, fullWidth, fullWidth + 100] {
             let compact = TopbarTabsLayout.visibleTabs(paths: paths, selected: "note-8.md", availableWidth: width)
             #expect(compact.visiblePaths.contains("note-8.md"))
-            #expect(compact.tabWidth >= ChromeMetrics.topbarMultiTabMinReadableWidth)
-            #expect(compact.showsOverflow == (width < 932))
+            #expect(compact.tabWidth == ChromeMetrics.topbarTabWidth)
+            #expect(compact.showsOverflow == (width < fullWidth))
 
-            let expanded = TopbarTabsLayout.visibleTabs(paths: paths, selected: "note-8.md", availableWidth: max(width * 5, 1_200))
+            let expanded = TopbarTabsLayout.visibleTabs(paths: paths, selected: "note-8.md", availableWidth: fullWidth + 200)
             #expect(expanded.overflowPaths.isEmpty)
             #expect(expanded.visiblePaths == paths)
-            #expect(expanded.tabWidth <= ChromeMetrics.topbarMultiTabMaxWidth)
+            #expect(expanded.tabWidth == ChromeMetrics.topbarTabWidth)
         }
     }
 
@@ -288,6 +284,13 @@ struct M22Tests {
             let native = try #require(shell.splitController.splitView as? HortusSplitView)
             let tabs = try #require(toolbar.visibleItems?.first { $0.itemIdentifier.rawValue == "editor-tabs" }?.view)
             let frame = tabs.convert(tabs.bounds, to: nil)
+            if width == 1440 {
+                let source = try #require(toolbar.visibleItems?.first { $0.itemIdentifier.rawValue == "source-mode" }?.view)
+                let sourceFrame = source.convert(source.bounds, to: nil)
+                #expect(frame.minX >= sourceFrame.maxX - 1)
+                #expect(frame.minX - sourceFrame.maxX < 32)
+                #expect(abs(frame.width - (ChromeMetrics.topbarTabWidth + 2 * TopbarTabsLayout.outerInset)) <= 1)
+            }
             #expect(frame.minX >= native.arrangedSubviews[0].frame.maxX)
             #expect(frame.maxX <= native.arrangedSubviews[2].frame.minX)
             #expect(toolbar.items.first { $0.itemIdentifier == .sidebarTrackingSeparator } === left)

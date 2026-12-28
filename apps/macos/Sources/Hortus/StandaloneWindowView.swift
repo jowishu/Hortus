@@ -21,6 +21,13 @@ struct StandaloneEditorPane: View {
         let path = controller.displayPath
         let imageRoot = controller.parentDir
         let hasNotice = document.issue != .none || document.readOnlyReason != nil
+        let showsFormatToolbar = FormatToolbarPolicy.isVisible(
+            hasDocument: true,
+            isReading: document.reading,
+            isMarkdown: document.isMarkdown,
+            inFocusMode: controller.focusSession != nil,
+            isUserEnabled: controller.application?.showFormatToolbar ?? true
+        )
         VStack(spacing: 0) {
             if hasNotice {
                 DocumentNotice(
@@ -28,6 +35,14 @@ struct StandaloneEditorPane: View {
                     closeLabel: L10n.string("Close Window"),
                     onCloseMissing: { controller.requestClose() }
                 )
+            }
+            if showsFormatToolbar {
+                FormatToolbarView(
+                    state: document.formatToolbarState,
+                    isExternalLocked: controller.preparingClose || controller.closing
+                ) { action in
+                    _ = document.mountedTextView?.applyFormatAction(action)
+                }
             }
             ZStack {
                 if EditorSurfacePolicy.usesRenderedReadingView(
@@ -69,7 +84,7 @@ struct StandaloneEditorPane: View {
                         bodyFont: controller.bodyFont,
                         codeFont: controller.codeFont
                     )
-                    .ignoresSafeArea(edges: hasNotice ? [] : .top)
+                    .ignoresSafeArea(edges: hasNotice || showsFormatToolbar ? [] : .top)
                 } else {
                     NoteText(
                         text: document.text,
@@ -110,7 +125,7 @@ struct StandaloneEditorPane: View {
                         bodyFont: controller.bodyFont,
                         codeFont: controller.codeFont
                     )
-                    .ignoresSafeArea(edges: hasNotice ? [] : .top)
+                    .ignoresSafeArea(edges: hasNotice || showsFormatToolbar ? [] : .top)
                 }
                 if let session = controller.focusSession {
                     FocusOverlay(
@@ -132,20 +147,6 @@ struct StandaloneEditorPane: View {
                     .id(session.id)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Color(nsColor: .textBackgroundColor).ignoresSafeArea(edges: .top))
-                }
-            }
-            if FormatToolbarPolicy.isVisible(
-                hasDocument: true,
-                isReading: document.reading,
-                isMarkdown: document.isMarkdown,
-                inFocusMode: controller.focusSession != nil,
-                isUserEnabled: controller.application?.showFormatToolbar ?? true
-            ) {
-                FormatToolbarView(
-                    state: document.formatToolbarState,
-                    isExternalLocked: controller.preparingClose || controller.closing
-                ) { action in
-                    _ = document.mountedTextView?.applyFormatAction(action)
                 }
             }
             if let message = controller.noticeMessage {

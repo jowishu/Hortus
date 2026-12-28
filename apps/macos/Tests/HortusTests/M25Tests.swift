@@ -118,7 +118,7 @@ struct M25Tests {
         #expect(allExpected.count == 25)
         #expect(MarkdownFormatAction.allActions.count == 25)
 
-        // 1. 底部格式工具栏保持按钮与正文边缘间距
+        // 1. 顶部格式工具栏保持按钮与正文边缘间距
         #expect(FormatToolbarMetrics.barHeight == 36.0)
         #expect(FormatToolbarMetrics.buttonHeight == 26.0)
         #expect(FormatToolbarMetrics.bottomClearance >= 5.0)
@@ -585,8 +585,8 @@ struct M25Tests {
         // 将工具栏控件条挂入同一真实 NSWindow，验证点击期间不抢占 TableCellEditorTextView 焦点
         let hostContent = NSView(frame: NSRect(x: 0, y: 0, width: 760, height: 540))
         f.scroll.removeFromSuperview()
-        f.scroll.frame = NSRect(x: 0, y: FormatToolbarMetrics.barHeight, width: 760, height: 540 - FormatToolbarMetrics.barHeight)
-        let strip = FormatToolbarStripView(frame: NSRect(x: 0, y: 0, width: 760, height: FormatToolbarMetrics.barHeight))
+        f.scroll.frame = NSRect(x: 0, y: 0, width: 760, height: 540 - FormatToolbarMetrics.barHeight)
+        let strip = FormatToolbarStripView(frame: NSRect(x: 0, y: 540 - FormatToolbarMetrics.barHeight, width: 760, height: FormatToolbarMetrics.barHeight))
         strip.onAction = { action in
             _ = f.view.applyFormatAction(action)
         }
@@ -793,7 +793,7 @@ struct M25Tests {
             cache: tempDir.appendingPathComponent("cache").path
         )
 
-        // Markdown 单文件轻量窗：编辑态展示底部工具栏并正常执行格式变换
+        // Markdown 单文件轻量窗：编辑态展示顶部工具栏并正常执行格式变换
         let mdURL = tempDir.appendingPathComponent("single.md")
         try Data("Standalone text\n".utf8).write(to: mdURL)
         let mdSession = try core.openStandaloneDocument(path: mdURL.path)
@@ -824,9 +824,11 @@ struct M25Tests {
             mdDoc.mountedTextView != nil && mdDoc.mountedTextView?.isEditable == true
         }
         #expect(mdMounted)
-        let mdStrip = findFirst(FormatToolbarStripView.self, in: mdHosting)
-        #expect(mdStrip != nil, "Markdown 单文件轻量窗编辑态应挂载底部格式工具栏")
+        mdHosting.layoutSubtreeIfNeeded()
+        let mdStrip = try #require(findFirst(FormatToolbarStripView.self, in: mdHosting))
         let mdView = try #require(mdDoc.mountedTextView)
+        let scroll = try #require(mdView.enclosingScrollView)
+        #expect(mdStrip.convert(mdStrip.bounds, to: nil).minY >= scroll.convert(scroll.bounds, to: nil).maxY - 1)
         mdView.setSelectedRange(NSRange(location: 0, length: 10))
         #expect(mdView.applyFormatAction(.bold))
         #expect(mdView.string == "**Standalone** text\n")
@@ -835,7 +837,7 @@ struct M25Tests {
         await mdController.stopWatchingAndWait()
         mdDoc.stopForShutdown()
 
-        // 纯文本（.toml）单文件轻量窗：隐藏底部格式工具栏
+        // 纯文本（.toml）单文件轻量窗：隐藏顶部格式工具栏
         let tomlURL = tempDir.appendingPathComponent("config.toml")
         try Data("key = \"value\"\n".utf8).write(to: tomlURL)
         let tomlSession = try core.openStandaloneDocument(path: tomlURL.path)
@@ -866,7 +868,7 @@ struct M25Tests {
         }
         #expect(tomlMounted)
         let tomlStrip = findFirst(FormatToolbarStripView.self, in: tomlHosting)
-        #expect(tomlStrip == nil, "纯文本（.toml）单文件轻量窗应隐藏底部格式工具栏")
+        #expect(tomlStrip == nil, "纯文本（.toml）单文件轻量窗应隐藏顶部格式工具栏")
         await tomlController.stopWatchingAndWait()
         tomlDoc.stopForShutdown()
     }

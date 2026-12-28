@@ -42,15 +42,13 @@ enum ChromeMetrics {
     nonisolated static let toolbarSwitcherItemHeight: CGFloat = 30
     nonisolated static let panelButtonSize: CGFloat = 26
     nonisolated static let panelSymbolSize: CGFloat = 14
-    /// 顶栏单标签居中胶囊最小/最大宽度。
-    nonisolated static let topbarSingleTabMinWidth: CGFloat = 180.0
-    nonisolated static let topbarSingleTabMaxWidth: CGFloat = 340.0
+    /// 单标签和多标签共用固定宽度。
+    nonisolated static let topbarTabWidth: CGFloat = 160
     /// 顶栏多标签统一液态玻璃轨道内边距、内浮胶囊高度（外轨 36 pt 内上下各留 3 pt）与标签间距。
     nonisolated static let topbarRailHorizontalPadding: CGFloat = 3.0
     nonisolated static let topbarRailTabHeight: CGFloat = 30.0
     nonisolated static let topbarRailTabSpacing: CGFloat = 2.0
     nonisolated static let topbarMultiTabMinReadableWidth: CGFloat = 56.0
-    nonisolated static let topbarMultiTabMaxWidth: CGFloat = 240.0
     /// 侧栏树项与大纲项统一柔和胶囊圆角（对齐 Apple 邮件 macOS 27 侧栏 8 pt 连续圆角）。
     nonisolated static let sidebarRowRadius: CGFloat = 8.0
     /// 细描边线宽（增强对比度下略微加粗确保边界清晰）。
@@ -164,7 +162,7 @@ enum ChromePalette {
         Color.black.opacity(dark ? 0.24 : 0.11)
     }
 
-    /// 底部格式栏浅/深语义底色（与编辑正文及侧栏协调）。
+    /// 顶部格式栏浅/深语义底色（与编辑正文及侧栏协调）。
     nonisolated static func formatToolbarSurface(dark: Bool, increasedContrast: Bool) -> Color {
         if dark {
             return increasedContrast

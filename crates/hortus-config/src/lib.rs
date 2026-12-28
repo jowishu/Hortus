@@ -507,10 +507,116 @@ pub struct EditableConfigInput {
     pub agent_args: Vec<String>,
 }
 
+/// macOS 写作与窗口偏好。单项无效时只回退该项，其他平台保存时保留这些键。
+#[derive(Clone, Debug, PartialEq)]
+pub struct WritingSettings {
+    pub line_height: f64,
+    pub paragraph_spacing: f64,
+    pub scroll_past_end: bool,
+    pub scroll_past_end_ratio: f64,
+    pub typewriter_mode: bool,
+    pub preserve_cursor_position: bool,
+    pub quit_on_last_window_close: bool,
+    pub standalone_default_view: String,
+}
+
+impl Default for WritingSettings {
+    fn default() -> Self {
+        Self {
+            line_height: 1.6,
+            paragraph_spacing: 8.0,
+            scroll_past_end: true,
+            scroll_past_end_ratio: 0.5,
+            typewriter_mode: false,
+            preserve_cursor_position: true,
+            quit_on_last_window_close: false,
+            standalone_default_view: "editing".into(),
+        }
+    }
+}
+
+impl WritingSettings {
+    fn read(doc: &toml_edit::DocumentMut) -> Self {
+        let defaults = Self::default();
+        let number = |key: &str, bounds: std::ops::RangeInclusive<f64>| {
+            let value = doc.get(key)?;
+            value
+                .as_float()
+                .or_else(|| value.as_integer().map(|n| n as f64))
+                .filter(|n| bounds.contains(n))
+        };
+        Self {
+            line_height: number("line_height", 1.0..=2.5).unwrap_or(defaults.line_height),
+            paragraph_spacing: number("paragraph_spacing", 0.0..=40.0)
+                .unwrap_or(defaults.paragraph_spacing),
+            scroll_past_end: doc
+                .get("scroll_past_end")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(defaults.scroll_past_end),
+            scroll_past_end_ratio: number("scroll_past_end_ratio", 0.1..=0.9)
+                .unwrap_or(defaults.scroll_past_end_ratio),
+            typewriter_mode: doc
+                .get("typewriter_mode")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(defaults.typewriter_mode),
+            preserve_cursor_position: doc
+                .get("preserve_cursor_position")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(defaults.preserve_cursor_position),
+            quit_on_last_window_close: doc
+                .get("quit_on_last_window_close")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(defaults.quit_on_last_window_close),
+            standalone_default_view: doc
+                .get("standalone_default_view")
+                .and_then(|v| v.as_str())
+                .filter(|v| matches!(*v, "reading" | "editing"))
+                .map(str::to_owned)
+                .unwrap_or(defaults.standalone_default_view),
+        }
+    }
+
+    fn write(self, table: &mut dyn toml_edit::TableLike) -> io::Result<()> {
+        if !(1.0..=2.5).contains(&self.line_height)
+            || !(0.0..=40.0).contains(&self.paragraph_spacing)
+            || !(0.1..=0.9).contains(&self.scroll_past_end_ratio)
+            || !matches!(self.standalone_default_view.as_str(), "reading" | "editing")
+        {
+            return Err(io::Error::other("config.writing_settings_invalid"));
+        }
+        set_value(table, "line_height", self.line_height.into());
+        set_value(table, "paragraph_spacing", self.paragraph_spacing.into());
+        set_value(table, "scroll_past_end", self.scroll_past_end.into());
+        set_value(
+            table,
+            "scroll_past_end_ratio",
+            self.scroll_past_end_ratio.into(),
+        );
+        set_value(table, "typewriter_mode", self.typewriter_mode.into());
+        set_value(
+            table,
+            "preserve_cursor_position",
+            self.preserve_cursor_position.into(),
+        );
+        set_value(
+            table,
+            "quit_on_last_window_close",
+            self.quit_on_last_window_close.into(),
+        );
+        set_value(
+            table,
+            "standalone_default_view",
+            self.standalone_default_view.into(),
+        );
+        Ok(())
+    }
+}
+
 /// 显式提交的显示选项。宽度为空表示恢复随字号自动计算。
 pub struct DisplaySettings {
     pub color_scheme: String,
     pub reading_width: Option<f64>,
+    pub writing: WritingSettings,
 }
 
 #[derive(Default)]
@@ -1345,6 +1451,10 @@ impl Store {
             .transpose()
     }
 
+    pub fn writing_settings(&self) -> io::Result<WritingSettings> {
+        Ok(WritingSettings::read(&self.display_config_document()?))
+    }
+
     fn display_config_document(&self) -> io::Result<toml_edit::DocumentMut> {
         let bytes = fs::read(self.config_path())?;
         let text = String::from_utf8(bytes).map_err(|_| io::Error::other("config.invalid_utf8"))?;
@@ -1825,6 +1935,7 @@ impl Store {
             }),
         );
         if let Some(display) = options.display {
+            display.writing.write(document.as_table_mut())?;
             let scheme = normalize_color_scheme(&display.color_scheme)?;
             set_value(document.as_table_mut(), "color_scheme", scheme.into());
             if let Some(width) = display.reading_width {
@@ -3658,6 +3769,43 @@ path = "/tmp/example"
     }
 
     #[test]
+    fn writing_preferences_validate_independently_and_round_trip() {
+        let defaults = WritingSettings::default();
+        let mut doc = "line_height = 0.5\nparagraph_spacing = 12 # keep\nscroll_past_end_ratio = nan\ntypewriter_mode = true\nstandalone_default_view = 'bad'\n[other]\nx = 1".parse::<toml_edit::DocumentMut>().unwrap();
+        let config = WritingSettings::read(&doc);
+        assert_eq!(
+            config,
+            WritingSettings {
+                paragraph_spacing: 12.0,
+                typewriter_mode: true,
+                ..defaults.clone()
+            }
+        );
+        let custom = WritingSettings {
+            line_height: 1.8,
+            paragraph_spacing: 0.0,
+            scroll_past_end_ratio: 0.75,
+            scroll_past_end: false,
+            typewriter_mode: true,
+            preserve_cursor_position: false,
+            quit_on_last_window_close: true,
+            standalone_default_view: "reading".into(),
+        };
+        custom.clone().write(doc.as_table_mut()).unwrap();
+        assert!(doc.to_string().contains("# keep"));
+        assert_eq!(doc["other"]["x"].as_integer(), Some(1));
+        assert_eq!(WritingSettings::read(&doc), custom);
+        assert!(
+            WritingSettings {
+                line_height: f64::NAN,
+                ..defaults
+            }
+            .write(doc.as_table_mut())
+            .is_err()
+        );
+    }
+
+    #[test]
     fn reading_width_and_color_scheme_are_independent_and_preserved() {
         let root = tempfile::TempDir::new().unwrap();
         let store = diagram_store(&root);
@@ -3712,6 +3860,7 @@ path = "/tmp/example"
                     display: Some(DisplaySettings {
                         color_scheme: "dark".into(),
                         reading_width: width,
+                        writing: WritingSettings::default(),
                     }),
                 },
                 digest,

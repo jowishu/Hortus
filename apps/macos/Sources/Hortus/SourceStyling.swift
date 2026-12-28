@@ -24,8 +24,13 @@ enum MacTypography {
     }
 
     /// 正文与列表行距：按字号自适应，15 pt 时 7 pt（约 1.55–1.6× 视觉行高）。
-    static func bodyLineSpacing(fontSize: Double) -> CGFloat {
-        max(4, (fontSize * 0.46).rounded())
+    @MainActor static func bodyLineSpacing(fontSize: Double) -> CGFloat {
+        bodyLineSpacing(fontSize: fontSize, lineHeight: ReadingColumnLayout.writing.lineHeight)
+    }
+
+    static func bodyLineSpacing(fontSize: Double, lineHeight: Double) -> CGFloat {
+        // 延续原生字体的基线间距，在默认 1.6 倍下保留原有的排版节奏。
+        max(0, max(4, (fontSize * 0.46).rounded()) + fontSize * (lineHeight - 1.6))
     }
 
     /// 代码块内部略紧凑行距：15 pt 时 5 pt。
@@ -48,10 +53,6 @@ enum MacTypography {
         case 3: return ((24 * scale).rounded(), (8 * scale).rounded())
         default: return ((18 * scale).rounded(), (6 * scale).rounded())
         }
-    }
-
-    static func bodyParagraphSpacing(fontSize: Double) -> CGFloat {
-        max(2, 4 * fontSize / 15)
     }
 
     static func listParagraphSpacing(fontSize: Double) -> CGFloat {
@@ -118,7 +119,7 @@ enum MacTypography {
         max(12, (16.0 * fontSize / 15.0).rounded())
     }
 
-    static func paragraphStyle(for mask: UInt32, fontSize: Double) -> NSMutableParagraphStyle {
+    @MainActor static func paragraphStyle(for mask: UInt32, fontSize: Double) -> NSMutableParagraphStyle {
         let styleMask = SourceStyleMask(rawValue: mask)
         let heading = styleMask.headingLevel
         let isCodeBlock = styleMask.containsAny(.codeOrFenced)
@@ -141,7 +142,7 @@ enum MacTypography {
         } else {
             paragraph.lineSpacing = bodyLineSpacing(fontSize: fontSize)
             paragraph.paragraphSpacingBefore = 0
-            paragraph.paragraphSpacing = bodyParagraphSpacing(fontSize: fontSize)
+            paragraph.paragraphSpacing = ReadingColumnLayout.writing.paragraphSpacing
         }
         return paragraph
     }
@@ -947,6 +948,7 @@ final class SourceStyling {
     private var cachedRotorRevision: UInt64 = .max
     private var cachedRotorLength = -1
     private var cachedRotorHeadings: [(range: NSRange, level: Int)] = []
+    private var appliedTypographyRevision = -1
     private var attributes: [UInt32: [NSAttributedString.Key: Any]] = [:]
     private var sourceAttributes: [UInt32: [NSAttributedString.Key: Any]] = [:]
     private var fontSize = 0.0
@@ -1376,10 +1378,12 @@ final class SourceStyling {
         let contrast = view.increasedContrast
         let resolvedBody = bodyFont ?? view.bodyFontFamily
         let resolvedCode = codeFont ?? view.codeFontFamily
-        if fontSize != size || bodyFontFamily != resolvedBody || codeFontFamily != resolvedCode
+        let spacingChanged = appliedTypographyRevision != ReadingColumnLayout.typographyRevision
+        if spacingChanged || fontSize != size || bodyFontFamily != resolvedBody || codeFontFamily != resolvedCode
             || self.dark != dark || self.contrast != contrast || isReading != view.isReading
             || isSourceMode != view.sourceMode {
-            let metricsChanged = fontSize != size || bodyFontFamily != resolvedBody || codeFontFamily != resolvedCode
+            appliedTypographyRevision = ReadingColumnLayout.typographyRevision
+            let metricsChanged = spacingChanged || fontSize != size || bodyFontFamily != resolvedBody || codeFontFamily != resolvedCode
                 || self.dark != dark || self.contrast != contrast
             fontSize = size
             bodyFontFamily = resolvedBody

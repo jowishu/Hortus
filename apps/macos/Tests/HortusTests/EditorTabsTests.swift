@@ -5,7 +5,7 @@ import Testing
 
 @Suite @MainActor
 struct EditorTabsTests {
-    @Test func capsuleFitsContentAndOverflowKeepsCurrentTabReadable() async throws {
+    @Test func fixedTabsStayLeadingAndOverflowKeepsCurrentTabReadable() async throws {
         let workspace = Workspace()
         workspace.tabs = [NoteTab(path: "note.md", loading: false)]
         workspace.selected = "note.md"
@@ -22,12 +22,14 @@ struct EditorTabsTests {
         TestWindowSupport.present(window)
         defer { window.close() }
         try await settle(host)
-        // M22 单层胶囊标签条占满中间列可用宽度以居中单标签胶囊，绝不超出 maximumWidth。
+        func checkSingleTab() throws {
+            let capsule = try #require(findView("editor-tabs-capsule", in: host))
+            let frame = capsule.convert(capsule.bounds, to: host)
+            #expect(abs(frame.minX - TopbarTabsLayout.outerInset) <= 0.5)
+            #expect(abs(frame.width - ChromeMetrics.topbarTabWidth) <= 0.5)
+        }
         #expect(width == 500)
-        let singleButton = try #require(tabButtons(in: host).first)
-        let singleButtonFrame = singleButton.convert(singleButton.bounds, to: host)
-        #expect(singleButtonFrame.width > 50 && singleButtonFrame.width < ChromeMetrics.topbarSingleTabMaxWidth)
-        #expect(abs(singleButtonFrame.midX - 250) < 24)
+        try checkSingleTab()
 
         workspace.selected = "long-note-title-11.md"
         workspace.tabs = (0..<12).map { NoteTab(path: "long-note-title-\($0).md", loading: false) }
@@ -36,8 +38,9 @@ struct EditorTabsTests {
         // 窄轨道保留当前标签和完整宽度的可读项，并通过尾部菜单访问全部标签。
         #expect(scrollViews(in: host).isEmpty)
         let buttons = tabButtons(in: host)
-        #expect(buttons.count < 12)
-        #expect(buttons.count >= 2)
+        #expect(buttons.count == 2)
+        let rail = try #require(findView("editor-tabs-capsule", in: host))
+        #expect(abs(rail.convert(rail.bounds, to: host).minX - TopbarTabsLayout.outerInset) <= 0.5)
         for button in buttons {
             let frame = button.convert(button.bounds, to: host)
             #expect(frame.minX >= -0.5)
@@ -46,7 +49,7 @@ struct EditorTabsTests {
         for path in workspace.tabs.map(\.path) where buttons.contains(where: { $0.path == path }) {
             let slot = try #require(findView("editor-tab-slot-" + path, in: host))
             let frame = slot.convert(slot.bounds, to: host)
-            #expect(frame.width >= ChromeMetrics.topbarMultiTabMinReadableWidth - 0.5)
+            #expect(abs(frame.width - ChromeMetrics.topbarTabWidth) <= 0.5)
         }
 
         workspace.selected = "long-note-title-0.md"
@@ -58,9 +61,7 @@ struct EditorTabsTests {
         for tab in workspace.tabs.dropFirst() { workspace.closeTab(tab.path) }
         try await settle(host)
         #expect(width == 500)
-        let remainingButton = try #require(tabButtons(in: host).first)
-        let remainingFrame = remainingButton.convert(remainingButton.bounds, to: host)
-        #expect(abs(remainingFrame.midX - 250) < 24)
+        try checkSingleTab()
         workspace.closeTab()
         try await settle(host)
         #expect(workspace.tabs.isEmpty)
@@ -70,7 +71,7 @@ struct EditorTabsTests {
         TestWindowSupport.ensureBackgroundHost()
         let paths = (1...12).map { String(format: "Note%02d.md", $0) }
         let selected = "Note07.md"
-        let maxWidth: CGFloat = 420
+        let maxWidth: CGFloat = 720
         let innerWidth = max(1, maxWidth - TopbarTabsLayout.outerInset * 2)
         let visible = TopbarTabsLayout.visibleTabs(paths: paths, selected: selected, availableWidth: innerWidth)
         #expect(visible.showsOverflow)

@@ -56,7 +56,7 @@ final class NoteDocument {
     var reading = true
     /// 按标签页独立的类 Typora 源码模式开关（Markdown 笔记默认关闭；仅内存中随标签页保留）。
     var sourceMode = false
-    /// 每篇文档独立的底部格式工具栏状态（切换标签页不跨文档串态）。
+    /// 每篇文档独立的顶部格式工具栏状态（切换标签页不跨文档串态）。
     let formatToolbarState = FormatToolbarState()
     /// 外部锁定态（如批量重命名或单文件关闭准备期），同步映射到工具栏禁用态。
     @ObservationIgnored var externalFormatLocked = false {

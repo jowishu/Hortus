@@ -52,6 +52,8 @@ struct EditableAgentProfile: Identifiable, Hashable {
 final class SettingsModel {
     enum Tab: Hashable {
         case general
+        case appearance
+        case editor
         case terminal
         case agent
         case configuration
@@ -62,6 +64,7 @@ final class SettingsModel {
     @ObservationIgnored private var inactiveCLIProfiles: [String: EditableAgentProfile] = [:]
     @ObservationIgnored private var inactiveAPIProfiles: [String: EditableApiAgentProfile] = [:]
     var tab: Tab = .general
+    var writing = defaultWritingSettings()
     var appearanceChoice = "system"
     var readingWidthText = ""
     private var trimmedWidth: String { readingWidthText.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -377,7 +380,8 @@ final class SettingsModel {
                 let profiles = try core.apiAgentProfiles()
                 let editor = try core.externalEditorConfig()
                 let display = DisplaySettingsInfo(colorScheme: (try? core.colorScheme()) ?? "system",
-                                                  readingWidth: try? core.readingWidth())
+                                                  readingWidth: try? core.readingWidth(),
+                                                  writing: try core.writingSettings())
                 guard try core.editableConfigStructured().digest == info.digest else {
                     throw CoreError.Failure(kind: "config.externally_modified")
                 }
@@ -386,6 +390,7 @@ final class SettingsModel {
             api.load(apiProfiles)
             apply(info)
             applyExternalEditor(editorConfig)
+            writing = display.writing
             appearanceChoice = display.colorScheme
             readingWidthText = display.readingWidth.map { width in
                 if let integer = Int(exactly: width) { return String(integer) }
@@ -1182,7 +1187,7 @@ final class SettingsModel {
         do {
             let expected = force ? nil : digest
             let pendingShowToolbarLabels = showToolbarLabels
-            let display = DisplaySettingsInfo(colorScheme: appearanceChoice, readingWidth: Double(trimmedWidth))
+            let display = DisplaySettingsInfo(colorScheme: appearanceChoice, readingWidth: Double(trimmedWidth), writing: writing)
             let apiProfiles = apiProfilesToSave
             let previousApiProfilesByID = Dictionary(uniqueKeysWithValues: application.apiAgentProfiles.map { ($0.id, $0) })
             let info = try await Task.detached {
@@ -1194,6 +1199,7 @@ final class SettingsModel {
             api.applySavedProfiles(apiProfiles)
             let keysSaved = await api.commitKeys()
             application.applyColorScheme(display.colorScheme)
+            application.applyWritingSettings(display.writing)
             ReadingColumnLayout.configuredWidth = display.readingWidth.map { CGFloat($0) }
             application.applyShowToolbarLabels(pendingShowToolbarLabels)
             apply(info)

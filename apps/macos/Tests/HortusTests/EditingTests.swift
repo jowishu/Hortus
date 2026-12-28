@@ -114,6 +114,71 @@ struct EditingTests {
     }
     static let source = "前文😀\n\n```mermaid\nflowchart TB\nR[Root] --> A[Branch]\nA --> B[Leaf]\n```\n\n末尾\n"
 
+    @Test func typewriterCentersCommittedTextAndScrollSpaceUpdatesLive() async throws {
+        let original = ReadingColumnLayout.writing
+        defer { ReadingColumnLayout.writing = original }
+        let text = (1...140).map { "段落 \($0) 里面的正文" }.joined(separator: "\n\n")
+        let fixture = try Fixture(text)
+        let view = fixture.view
+        view.minimumDocumentHeightForTesting = 0
+        try await fixture.ready()
+        var settings = defaultWritingSettings()
+        settings.scrollPastEnd = false
+        ReadingColumnLayout.writing = settings
+        try await fixture.ready()
+        let base = view.frame.height
+        settings.scrollPastEnd = true
+        settings.scrollPastEndRatio = 0.7
+        settings.typewriterMode = true
+        ReadingColumnLayout.writing = settings
+        try await fixture.ready()
+        let extra = floor(view.effectiveVisibleRect.height * 0.7) - view.textContainerInset.height
+        #expect(abs(view.frame.height - base - extra) < 2)
+
+        let target = (text as NSString).range(of: "段落 91")
+        try #require(target.location != NSNotFound)
+        view.revealCharacter(at: target.location, viewportOffset: 70)
+        view.insertText("新", replacementRange: view.selectedRange())
+        try await Task.sleep(for: .milliseconds(150))
+        try await fixture.ready()
+        let line = try #require(view.characterLineRect(at: target.location + 1, ensureLayout: true))
+        #expect(abs(line.midY - view.effectiveVisibleRect.midY) < 15)
+        #expect(view.selectedRange().location == target.location + 1)
+        #expect(try await fixture.text() == view.string)
+        settings.typewriterMode = false
+        ReadingColumnLayout.writing = settings
+        view.revealCharacter(at: target.location, viewportOffset: 70)
+        view.insertText("再", replacementRange: view.selectedRange())
+        try await Task.sleep(for: .milliseconds(150))
+        let offset = try #require(view.viewportOffsetForCharacter(at: target.location + 1))
+        #expect(abs(offset - 70) < 15)
+        await fixture.close()
+    }
+
+    @Test func writingSpacingRefreshesOpenReadingAndEditingViews() async throws {
+        let original = ReadingColumnLayout.writing
+        defer { ReadingColumnLayout.writing = original }
+        let text = "测试正文。\n\n第二段文字。"
+        let editor = try Fixture(text)
+        let reading = try ReadingTests.Fixture(text)
+        try await editor.ready()
+        try await reading.start()
+        var next = defaultWritingSettings()
+        next.lineHeight = 2
+        next.paragraphSpacing = 18
+        ReadingColumnLayout.writing = next
+        try await reading.ready()
+        try await editor.ready()
+        for view in [editor.view, reading.view] {
+            let paragraph = try #require(view.textStorage?.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+            #expect(paragraph.paragraphSpacing == 18)
+            #expect(abs(paragraph.lineSpacing - 13) < 0.1)
+        }
+        #expect(!editor.document.dirty)
+        await editor.close()
+        await reading.close()
+    }
+
     @Test func scrollPastEndKeepsLastLineNearCenterWhileTyping() async throws {
         let source = (0..<100).map { "正文第\($0)行" }.joined(separator: "\n")
         let fixture = try Fixture(source)

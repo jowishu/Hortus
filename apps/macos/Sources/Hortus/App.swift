@@ -1072,7 +1072,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        false
+        guard let application else { return false }
+        return application.writing.quitOnLastWindowClose && !application.hasAnyOpenWindow
     }
 
     #if DEBUG && HORTUS_DEBUG_INSPECTION

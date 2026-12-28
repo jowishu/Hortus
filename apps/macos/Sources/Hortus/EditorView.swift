@@ -85,14 +85,8 @@ enum TopbarTabsLayout {
         }
     }
 
-    /// 单标签居中胶囊宽度：优先 180...340 pt 舒展显示，并随可用宽度自适应收缩。
-    nonisolated static func singleTabWidth(availableWidth: CGFloat, titleWidth: CGFloat) -> CGFloat {
-        let usable = max(1, availableWidth)
-        let preferred = max(
-            max(ChromeMetrics.topbarSingleTabMinWidth, 236),
-            min(ChromeMetrics.topbarSingleTabMaxWidth, ceil(titleWidth) + 92)
-        )
-        return min(usable, preferred)
+    nonisolated static func singleTabWidth(availableWidth: CGFloat) -> CGFloat {
+        min(ChromeMetrics.topbarTabWidth, max(1, availableWidth))
     }
 
     nonisolated static let outerInset: CGFloat = 3
@@ -102,63 +96,54 @@ enum TopbarTabsLayout {
             + ChromeMetrics.topbarRailTabSpacing + pickerWidth
     }
 
-    /// 外轨与托管视图使用同一宽度预算。空间不足时保留当前标签及相邻项。
+    /// 系统工具栏和分栏共用同一套容量计算。空间不足时为菜单留位，只有单个标签也放不下时才缩窄。
+    nonisolated private static func railMetrics(
+        tabCount: Int, availableWidth: CGFloat
+    ) -> (count: Int, tabWidth: CGFloat, railWidth: CGFloat) {
+        guard tabCount > 0 else { return (0, 0, 0) }
+        if tabCount == 1 {
+            let width = singleTabWidth(availableWidth: availableWidth)
+            return (1, width, width)
+        }
+        let padding = 2 * ChromeMetrics.topbarRailHorizontalPadding
+        let gap = ChromeMetrics.topbarRailTabSpacing
+        let width = ChromeMetrics.topbarTabWidth
+        let stride = width + gap
+        let fullWidth = padding + CGFloat(tabCount) * stride - gap
+        if fullWidth <= availableWidth { return (tabCount, width, fullWidth) }
+
+        let room = availableWidth - padding - pickerWidth
+        let count = max(1, Int(room / stride))
+        let tabWidth = min(width, max(1, room - gap))
+        let railWidth = padding + CGFloat(count) * (tabWidth + gap) + pickerWidth
+        return (count, tabWidth, min(availableWidth, railWidth))
+    }
+
     nonisolated static func multiRailWidth(tabCount: Int, availableWidth: CGFloat) -> CGFloat {
-        guard tabCount > 0 else { return 0 }
-        let maximum = ChromeMetrics.topbarRailHorizontalPadding * 2
-            + CGFloat(tabCount) * ChromeMetrics.topbarMultiTabMaxWidth
-            + CGFloat(tabCount - 1) * ChromeMetrics.topbarRailTabSpacing
-        return min(maximum, max(minimumRailWidth, availableWidth))
+        railMetrics(tabCount: tabCount, availableWidth: max(minimumRailWidth, availableWidth)).railWidth
     }
 
     nonisolated static func visibleTabs(
         paths: [String], selected: String?, availableWidth: CGFloat
     ) -> TopbarVisibleTabs {
-        guard !paths.isEmpty else { return TopbarVisibleTabs(visiblePaths: [], overflowPaths: [], tabWidth: 0) }
-        let gap = ChromeMetrics.topbarRailTabSpacing
-        let minimum = ChromeMetrics.topbarMultiTabMinReadableWidth
-        let inner = multiRailWidth(tabCount: paths.count, availableWidth: availableWidth)
-            - 2 * ChromeMetrics.topbarRailHorizontalPadding
-        let equal = (inner - CGFloat(paths.count - 1) * gap) / CGFloat(paths.count)
-        if equal >= minimum {
-            return TopbarVisibleTabs(visiblePaths: paths, overflowPaths: [], tabWidth: equal)
-        }
-        let count = max(1, Int((inner - pickerWidth) / (minimum + gap)))
-        let current = selected.flatMap { paths.firstIndex(of: $0) } ?? 0
-        let start = min(max(0, current - count / 2), paths.count - count)
-        let end = start + count
-        return TopbarVisibleTabs(
-            visiblePaths: Array(paths[start..<end]),
-            overflowPaths: Array(paths[..<start] + paths[end...]),
-            tabWidth: (inner - pickerWidth) / CGFloat(count) - gap
-        )
+        boundedVisibleTabs(
+            paths: paths, selected: selected, availableWidth: max(minimumRailWidth, availableWidth)
+        ).visible
     }
 
-    /// 多栏受限轨道可见标签计算：严格遵守 `availableWidth` 上限不跨正文竖缝，空间足时保持 `>= 56 pt` + `▾`。
     nonisolated static func boundedVisibleTabs(
-        paths: [String],
-        selected: String?,
-        availableWidth: CGFloat
+        paths: [String], selected: String?, availableWidth: CGFloat
     ) -> (visible: TopbarVisibleTabs, railWidth: CGFloat) {
-        guard !paths.isEmpty else {
-            return (TopbarVisibleTabs(visiblePaths: [], overflowPaths: [], tabWidth: 0), 0)
-        }
-        let budget = max(1, availableWidth)
-        if budget >= minimumRailWidth {
-            let visible = visibleTabs(paths: paths, selected: selected, availableWidth: budget)
-            let railWidth = min(budget, multiRailWidth(tabCount: paths.count, availableWidth: budget))
-            return (visible, railWidth)
-        }
-        let gap = ChromeMetrics.topbarRailTabSpacing
-        let inner = max(1, budget - 2 * ChromeMetrics.topbarRailHorizontalPadding)
+        let layout = railMetrics(tabCount: paths.count, availableWidth: max(1, availableWidth))
         let current = selected.flatMap { paths.firstIndex(of: $0) } ?? 0
-        let activePath = paths[current]
-        let overflow = paths.filter { $0 != activePath }
-        let tabWidth = max(16, inner - pickerWidth - gap)
-        return (
-            TopbarVisibleTabs(visiblePaths: [activePath], overflowPaths: overflow, tabWidth: tabWidth),
-            budget
+        let start = min(max(0, current - layout.count / 2), paths.count - layout.count)
+        let end = start + layout.count
+        let visible = TopbarVisibleTabs(
+            visiblePaths: Array(paths[start..<end]),
+            overflowPaths: Array(paths[..<start] + paths[end...]),
+            tabWidth: layout.tabWidth
         )
+        return (visible, layout.railWidth)
     }
 
     /// 窄多标签回收非激活项 `×` 关闭按钮宽度以留给文件名；仅单标签或激活态在行内保留 `×` 占位，非激活悬停以叠层显现。
@@ -214,7 +199,7 @@ private struct EditorTabsContent: View {
                                 increasedContrast: increased,
                                 windowActive: windowActive
                             )
-                            .frame(width: slot.localWidth, height: ChromeMetrics.topbarTabHeight, alignment: .center)
+                            .frame(width: slot.localWidth, height: ChromeMetrics.topbarTabHeight, alignment: .leading)
                             .offset(x: slot.localMinX)
                         }
                     }
@@ -233,10 +218,7 @@ private struct EditorTabsContent: View {
                        let onlyState = TopbarTabsLayout.itemStates(
                            paths: paths, selected: workspace.selected, hovered: hoveredPath
                        ).first {
-                        let singleWidth = TopbarTabsLayout.singleTabWidth(
-                            availableWidth: innerWidth,
-                            titleWidth: measureTitleWidth(only.title)
-                        )
+                        let singleWidth = TopbarTabsLayout.singleTabWidth(availableWidth: innerWidth)
                         EditorSingleTabCapsule(
                             tab: only,
                             paneID: singlePaneID,
@@ -296,7 +278,7 @@ private struct EditorTabsContent: View {
                     }
                 }
                 .padding(.horizontal, horizontalInset)
-                .frame(width: maximumWidth, height: ChromeMetrics.topbarTabHeight, alignment: .center)
+                .frame(width: maximumWidth, height: ChromeMetrics.topbarTabHeight, alignment: .leading)
             }
         }
     }
@@ -331,12 +313,6 @@ private struct EditorTabsContent: View {
             hoveredPath = nil
         }
     }
-
-    private func measureTitleWidth(_ title: String) -> CGFloat {
-        let font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
-        return ceil((title as NSString).size(withAttributes: [.font: font]).width)
-    }
-
 }
 
 /// 多栏模式下单个正文分栏的独立液态玻璃标签轨（自带悬停态、独立 `▾` 溢出菜单、焦点圆点与弱化态）。
@@ -367,10 +343,7 @@ private struct PaneEditorTabsRail: View {
                let onlyState = TopbarTabsLayout.itemStates(
                    paths: paths, selected: activePath, hovered: hoveredPath
                ).first {
-                let singleWidth = TopbarTabsLayout.singleTabWidth(
-                    availableWidth: innerWidth,
-                    titleWidth: measureTitleWidth(only.title)
-                )
+                let singleWidth = TopbarTabsLayout.singleTabWidth(availableWidth: innerWidth)
                 EditorSingleTabCapsule(
                     tab: only,
                     paneID: pane.id,
@@ -450,7 +423,7 @@ private struct PaneEditorTabsRail: View {
             }
         }
         .padding(.horizontal, horizontalInset)
-        .frame(width: slotWidth, height: ChromeMetrics.topbarTabHeight, alignment: .center)
+        .frame(width: slotWidth, height: ChromeMetrics.topbarTabHeight, alignment: .leading)
     }
 
     private func updateHover(path: String, isHovered: Bool) {
@@ -461,10 +434,6 @@ private struct PaneEditorTabsRail: View {
         }
     }
 
-    private func measureTitleWidth(_ title: String) -> CGFloat {
-        let font = NSFont.systemFont(ofSize: 12.5, weight: .medium)
-        return ceil((title as NSString).size(withAttributes: [.font: font]).width)
-    }
 }
 
 private struct EditorTabPicker: NSViewRepresentable {
@@ -558,7 +527,6 @@ private struct EditorSingleTabCapsule: View {
     @State private var closeHovered = false
 
     var body: some View {
-        let showBalance = width >= 216
         let showsFocusDot = isMultiPane && isFocusedPane
         let railOpacity: Double = (!isMultiPane || isFocusedPane || isDropTargeted)
             ? 1.0
@@ -569,11 +537,6 @@ private struct EditorSingleTabCapsule: View {
             increasedContrast: increasedContrast
         )
         HStack(spacing: 4) {
-            if showBalance {
-                Color.clear
-                    .frame(width: 14, height: 1)
-                    .allowsHitTesting(false)
-            }
             TabDragButton(
                 workspace: workspace,
                 paneID: paneID,
@@ -609,7 +572,7 @@ private struct EditorSingleTabCapsule: View {
             .inspectionFrameProbe("editor-tab-close-" + tab.path)
             .accessibilityLabel(L10n.string("Close %@", tab.title))
         }
-        .padding(.leading, showBalance ? 8 : 10)
+        .padding(.leading, 10)
         .padding(.trailing, 5)
         .frame(width: width, height: ChromeMetrics.topbarTabHeight)
         .modifier(ToolbarGlassCapsuleModifier(dark: dark, increasedContrast: increasedContrast))
@@ -668,7 +631,6 @@ private struct EditorRailTabItem: View {
         let closeSize: CGFloat = tight ? 14 : 16
         let leadingPad: CGFloat = tight ? 4 : (compact ? 6 : 10)
         let trailingPad: CGFloat = reservesInlineClose ? (tight ? 3 : 5) : leadingPad
-        let showBalance = state.isActive && width >= 170
         let showsFocusDot = isMultiPane && isFocusedPane && state.isActive
         let dividerOpacity = ChromePalette.toolbarDividerOpacity(
             windowActive: windowActive,
@@ -676,11 +638,6 @@ private struct EditorRailTabItem: View {
         )
 
         HStack(spacing: tight ? 2 : 4) {
-            if showBalance {
-                Color.clear
-                    .frame(width: closeSize, height: 1)
-                    .allowsHitTesting(false)
-            }
             TabDragButton(
                 workspace: workspace,
                 paneID: paneID,
@@ -828,6 +785,13 @@ struct EditorView: View {
             guard isFocusedPane, let session = workspace.focusSession, session.note == readable?.path else { return nil }
             return session
         }()
+        let showsFormatToolbar = isFocusedPane && FormatToolbarPolicy.isVisible(
+            hasDocument: readable?.document != nil,
+            isReading: readable?.document?.reading ?? true,
+            isMarkdown: readable?.document?.isMarkdown ?? false,
+            inFocusMode: paneFocusSession != nil,
+            isUserEnabled: workspace.application?.showFormatToolbar ?? true
+        )
         let showsRightEdgeSplitDrop = workspace.activeTabDropTarget == .splitRight(paneID: effectivePaneID)
         let activatePane: () -> Void = { workspace.focusPane(effectivePaneID) }
 
@@ -839,6 +803,15 @@ struct EditorView: View {
                     onCloseMissing: { workspace.closeTab(path) }
                 )
                 .simultaneousGesture(TapGesture().onEnded(activatePane))
+            }
+            if showsFormatToolbar, let document = readable?.document {
+                FormatToolbarView(
+                    state: document.formatToolbarState,
+                    isExternalLocked: workspace.context?.knowledgeRewritePaths.contains(path) == true
+                ) { action in
+                    _ = document.mountedTextView?.applyFormatAction(action)
+                }
+                .inspectionFrameProbe("format-toolbar-pane-" + effectivePaneID.uuidString)
             }
             ZStack {
                 if let document = readable?.document,
@@ -892,7 +865,7 @@ struct EditorView: View {
                                 },
                                 bodyFont: workspace.bodyFont,
                                 codeFont: workspace.codeFont)
-                    .ignoresSafeArea(edges: hasNotice ? [] : .top)
+                    .ignoresSafeArea(edges: hasNotice || showsFormatToolbar ? [] : .top)
                 } else {
                 NoteText(text: readable?.text ?? "", path: readable?.path ?? "", vault: workspace.root ?? "", fontSize: workspace.fontSize,
                          service: workspace.diagrams, core: workspace.diagramCore, document: readable?.document,
@@ -946,7 +919,7 @@ struct EditorView: View {
                          },
                          bodyFont: workspace.bodyFont,
                          codeFont: workspace.codeFont)
-                .ignoresSafeArea(edges: hasNotice ? [] : .top)
+                .ignoresSafeArea(edges: hasNotice || showsFormatToolbar ? [] : .top)
                 .opacity(readable == nil ? 0 : 1)
                 .allowsHitTesting(readable != nil)
                 .accessibilityHidden(readable == nil)
@@ -987,23 +960,6 @@ struct EditorView: View {
                 if showsRightEdgeSplitDrop {
                     PaneRightEdgeSplitDropOverlay()
                 }
-            }
-            if isFocusedPane,
-               let document = readable?.document,
-               FormatToolbarPolicy.isVisible(
-                   hasDocument: true,
-                   isReading: document.reading,
-                   isMarkdown: document.isMarkdown,
-                   inFocusMode: paneFocusSession != nil,
-                   isUserEnabled: workspace.application?.showFormatToolbar ?? true
-               ) {
-                FormatToolbarView(
-                    state: document.formatToolbarState,
-                    isExternalLocked: workspace.context?.knowledgeRewritePaths.contains(path) == true
-                ) { action in
-                    _ = document.mountedTextView?.applyFormatAction(action)
-                }
-                .inspectionFrameProbe("format-toolbar-pane-" + effectivePaneID.uuidString)
             }
             if isFocusedPane, let message = workspace.knowledgeMessage {
                 Text(message).font(.callout).foregroundStyle(.secondary)

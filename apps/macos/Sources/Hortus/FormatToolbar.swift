@@ -213,7 +213,7 @@ private enum FormatToolbarIcons {
 
 // MARK: - 显隐策略、几何令牌与响应式窄宽溢出纯函数
 
-/// 文件夹窗口与单文件轻量窗共用的底部格式工具栏显隐真源。
+/// 文件夹窗口与单文件轻量窗共用的顶部格式工具栏显隐真源。
 enum FormatToolbarPolicy {
     nonisolated static func isVisible(
         hasDocument: Bool,
@@ -226,7 +226,7 @@ enum FormatToolbarPolicy {
     }
 }
 
-/// 底部格式工具栏视觉与避让几何令牌。
+/// 顶部格式工具栏视觉与避让几何令牌。
 enum FormatToolbarMetrics {
     nonisolated static let barHeight: CGFloat = 36.0
     nonisolated static let buttonHeight: CGFloat = 26.0
@@ -532,7 +532,7 @@ final class FormatToolbarState {
     }
 }
 
-// MARK: - 原生底部格式工具栏视图（零焦点抢夺 AppKit 控件层 + SwiftUI 外壳）
+// MARK: - 原生顶部格式工具栏视图（零焦点抢夺 AppKit 控件层 + SwiftUI 外壳）
 
 struct FormatToolbarView: View {
     @Environment(\.colorScheme) private var colorScheme
@@ -560,7 +560,7 @@ struct FormatToolbarView: View {
         .frame(maxWidth: .infinity)
         .frame(height: FormatToolbarMetrics.barHeight)
         .background(Self.barSurface(dark: dark, increasedContrast: increased))
-        .overlay(alignment: .top) {
+        .overlay(alignment: .bottom) {
             Rectangle()
                 .fill(ChromePalette.chromeHairline(dark: dark, increasedContrast: increased))
                 .frame(height: hairline)
@@ -614,7 +614,7 @@ private struct FormatToolbarStripRepresentable: NSViewRepresentable {
     }
 }
 
-/// 纯 AppKit 底部格式按钮条：全部子按钮 `refusesFirstResponder = true` 且容器拒收焦点，
+/// 纯 AppKit 顶部格式按钮条：全部子按钮 `refusesFirstResponder = true` 且容器拒收焦点，
 /// 保障点击任意按钮、弹出标题/溢出菜单或空白区均不触发 `DiagramTextView` 或 `TableCellEditorTextView` 失焦。
 @MainActor
 final class FormatToolbarStripView: NSView {

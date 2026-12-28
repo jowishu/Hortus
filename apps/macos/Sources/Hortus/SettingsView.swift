@@ -98,6 +98,12 @@ struct SettingsView: View {
                 GeneralSettingsView(model: model)
                     .tabItem { Label(L10n.string("General"), systemImage: "gearshape") }
                     .tag(SettingsModel.Tab.general)
+                AppearanceSettingsView(model: model)
+                    .tabItem { Label(L10n.string("Appearance"), systemImage: "paintpalette") }
+                    .tag(SettingsModel.Tab.appearance)
+                EditorSettingsView(model: model)
+                    .tabItem { Label(L10n.string("Editor"), systemImage: "square.and.pencil") }
+                    .tag(SettingsModel.Tab.editor)
                 TerminalSettingsView(model: model)
                     .tabItem { Label(L10n.string("Terminal"), systemImage: "terminal") }
                     .tag(SettingsModel.Tab.terminal)
@@ -209,136 +215,24 @@ struct SettingsView: View {
 private struct GeneralSettingsView: View {
     @Bindable var model: SettingsModel
 
-    private var previewSize: CGFloat {
-        CGFloat(min(max(model.fontSize.isFinite ? model.fontSize : 15, 12), 18))
-    }
-
-    private var bodyPopoverBinding: Binding<Bool>? {
-        #if DEBUG
-        $model.inspectionBodyFontPopoverPresented
-        #else
-        nil
-        #endif
-    }
-
-    private var codePopoverBinding: Binding<Bool>? {
-        #if DEBUG
-        $model.inspectionCodeFontPopoverPresented
-        #else
-        nil
-        #endif
+    private func viewPicker(_ title: String, selection: Binding<String>) -> some View {
+        Picker(title, selection: selection) {
+            Text(L10n.string("Reading")).tag("reading")
+            Text(L10n.string("Editing")).tag("editing")
+        }
+        .pickerStyle(.segmented)
     }
 
     var body: some View {
         Form {
-            Section(L10n.string("Appearance")) {
-                Picker(L10n.string("Color scheme"), selection: $model.appearanceChoice) {
-                    Text(L10n.string("System")).tag("system")
-                    Text(L10n.string("Light")).tag("light")
-                    Text(L10n.string("Dark")).tag("dark")
-                }
-                .pickerStyle(.segmented)
-                .accessibilityIdentifier("settings-color-scheme")
-                LabeledContent(L10n.string("Reading width")) {
-                    HStack(spacing: 8) {
-                        TextField("", text: $model.readingWidthText, prompt: Text(L10n.string("Automatic")))
-                            .multilineTextAlignment(.trailing)
-                            .frame(width: 90)
-                            .accessibilityLabel(L10n.string("Reading width"))
-                            .accessibilityIdentifier("settings-reading-width")
-                        Text(L10n.string("pt")).foregroundStyle(.secondary)
-                        Button(L10n.string("Automatic")) { model.readingWidthText = "" }
-                            .disabled(model.readingWidthText.isEmpty)
-                    }
-                }
-                if !model.readingWidthIsValid {
-                    Label(L10n.string("Enter at least 120 pt or leave blank for automatic width"),
-                          systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.red)
-                }
+            Section(L10n.string("Default view")) {
+                viewPicker(L10n.string("Notes in folders"), selection: $model.defaultView)
+                viewPicker(L10n.string("Standalone files"), selection: $model.writing.standaloneDefaultView)
+                Text(L10n.string("Notes in folders remember their last view. New notes open in editing mode."))
+                    .font(.callout).foregroundStyle(.secondary)
             }
-            Section(L10n.string("Text")) {
-                LabeledContent(L10n.string("Body font size")) {
-                    HStack(spacing: 8) {
-                        TextField("", value: $model.fontSize, format: .number, prompt: Text("15"))
-                            .multilineTextAlignment(.trailing)
-                            .frame(width: 90)
-                            .accessibilityLabel(L10n.string("Body font size"))
-                        Stepper("", value: $model.fontSize, in: 9...40, step: 1)
-                            .labelsHidden()
-                            .accessibilityLabel(L10n.string("Adjust body font size"))
-                        Text(L10n.string("pt")).foregroundStyle(.secondary)
-                    }
-                }
-                if !model.fontSizeIsValid {
-                    Label(L10n.string("Font size must be between 9 and 40 points"),
-                          systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.red)
-                        .accessibilityLabel(L10n.string("Font size must be between 9 and 40 points"))
-                }
-                Picker(L10n.string("Default view"), selection: $model.defaultView) {
-                    Text(L10n.string("Reading")).tag("reading")
-                    Text(L10n.string("Editing")).tag("editing")
-                }
-                .pickerStyle(.segmented)
-                .accessibilityLabel(L10n.string("Default view"))
-
-                VStack(alignment: .leading, spacing: 8) {
-                    FontFamilyPicker(
-                        label: L10n.string("Body font"),
-                        selection: $model.bodyFont,
-                        families: model.bodyFontFamilies,
-                        localizedNames: model.localizedFontNames,
-                        defaultLabel: L10n.string("System Default (SF Pro)"),
-                        availability: model.bodyFontAvailability,
-                        loading: model.fontsLoading,
-                        accessibilityIdentifier: "settings-body-font-picker",
-                        externalPresented: bodyPopoverBinding
-                    )
-                    FontSamplePreview(
-                        text: L10n.string("The quick brown fox jumps over the lazy dog 0123456789"),
-                        font: AppFonts.bodySwiftUIFont(family: model.bodyFont, size: previewSize)
-                    )
-                    if model.bodyFontAvailability == .notInstalled {
-                        Label(L10n.string("This font is not installed; body text falls back to SF Pro."),
-                              systemImage: "exclamationmark.triangle")
-                            .font(.callout)
-                            .foregroundStyle(.orange)
-                    }
-                }
-
-                VStack(alignment: .leading, spacing: 8) {
-                    FontFamilyPicker(
-                        label: L10n.string("Code font"),
-                        selection: $model.codeFont,
-                        families: model.fontFamilies,
-                        localizedNames: model.localizedFontNames,
-                        defaultLabel: L10n.string("System Default (SF Mono)"),
-                        availability: model.codeFontAvailability,
-                        loading: model.fontsLoading,
-                        accessibilityIdentifier: "settings-code-font-picker",
-                        externalPresented: codePopoverBinding
-                    )
-                    FontSamplePreview(
-                        text: L10n.string("let count = 0123456789; // il1I O0 {} [] =>"),
-                        font: AppFonts.codeSwiftUIFont(family: model.codeFont, size: max(12, previewSize - 1))
-                    )
-                    if model.codeFontAvailability == .notInstalled {
-                        Label(L10n.string("This font is not installed; code falls back to SF Mono."),
-                              systemImage: "exclamationmark.triangle")
-                            .font(.callout)
-                            .foregroundStyle(.orange)
-                    } else if model.codeFontAvailability == .notMonospaced {
-                        Label(L10n.string("This font is not monospaced; code falls back to SF Mono."),
-                              systemImage: "exclamationmark.triangle")
-                            .font(.callout)
-                            .foregroundStyle(.orange)
-                    }
-                }
-            }
-            Section(L10n.string("Toolbar")) {
-                Toggle(L10n.string("Show toolbar text labels"), isOn: $model.showToolbarLabels)
-                    .accessibilityIdentifier("settings-show-toolbar-labels")
+            Section(L10n.string("Windows")) {
+                Toggle(L10n.string("Quit when the last window closes"), isOn: $model.writing.quitOnLastWindowClose)
             }
             Section(L10n.string("External Editor")) {
                 Picker(L10n.string("Editor"), selection: Binding(
@@ -412,6 +306,246 @@ private struct GeneralSettingsView: View {
                         }
                     }
                 }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+private struct AppearanceSettingsView: View {
+    @Bindable var model: SettingsModel
+
+    private var previewSize: CGFloat {
+        CGFloat(min(max(model.fontSize.isFinite ? model.fontSize : 15, 12), 18))
+    }
+
+    private var bodyPopoverBinding: Binding<Bool>? {
+        #if DEBUG
+        $model.inspectionBodyFontPopoverPresented
+        #else
+        nil
+        #endif
+    }
+
+    private var codePopoverBinding: Binding<Bool>? {
+        #if DEBUG
+        $model.inspectionCodeFontPopoverPresented
+        #else
+        nil
+        #endif
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            TypographyPreview(model: model)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
+            Divider()
+            appearanceForm
+        }
+    }
+
+    private var appearanceForm: some View {
+        Form {
+            Section(L10n.string("Appearance")) {
+                Picker(L10n.string("Color scheme"), selection: $model.appearanceChoice) {
+                    Text(L10n.string("System")).tag("system")
+                    Text(L10n.string("Light")).tag("light")
+                    Text(L10n.string("Dark")).tag("dark")
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("settings-color-scheme")
+                LabeledContent(L10n.string("Reading width")) {
+                    HStack(spacing: 8) {
+                        Menu(L10n.string("Presets")) {
+                            Button(L10n.string("Automatic")) { model.readingWidthText = "" }
+                            Divider()
+                            Button(L10n.string("Compact (640 pt)")) { model.readingWidthText = "640" }
+                            Button(L10n.string("Standard (720 pt)")) { model.readingWidthText = "720" }
+                            Button(L10n.string("Wide (860 pt)")) { model.readingWidthText = "860" }
+                        }
+                        .fixedSize()
+                        TextField("", text: $model.readingWidthText, prompt: Text(L10n.string("Automatic")))
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 96)
+                            .accessibilityLabel(L10n.string("Reading width"))
+                            .accessibilityIdentifier("settings-reading-width")
+                        Text(L10n.string("pt")).foregroundStyle(.secondary)
+                    }
+                }
+                if !model.readingWidthIsValid {
+                    Label(L10n.string("Enter at least 120 pt or leave blank for automatic width"),
+                          systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.red)
+                }
+            }
+            Section(L10n.string("Text")) {
+                LabeledContent(L10n.string("Line height")) {
+                    Slider(value: $model.writing.lineHeight, in: 1...2.5, step: 0.1)
+                        .frame(width: 180)
+                        .accessibilityLabel(L10n.string("Line height"))
+                    Text(verbatim: String(format: "%.1f×", model.writing.lineHeight))
+                        .monospacedDigit().frame(width: 64, alignment: .trailing)
+                }
+                LabeledContent(L10n.string("Paragraph spacing")) {
+                    Slider(value: $model.writing.paragraphSpacing, in: 0...40, step: 1)
+                        .frame(width: 180)
+                        .accessibilityLabel(L10n.string("Paragraph spacing"))
+                    Text(verbatim: String(format: "%.0f pt", model.writing.paragraphSpacing))
+                        .monospacedDigit().frame(width: 64, alignment: .trailing)
+                }
+                LabeledContent(L10n.string("Body font size")) {
+                    HStack(spacing: 8) {
+                        TextField("", value: $model.fontSize, format: .number, prompt: Text("15"))
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 90)
+                            .accessibilityLabel(L10n.string("Body font size"))
+                        Stepper("", value: $model.fontSize, in: 9...40, step: 1)
+                            .labelsHidden()
+                            .accessibilityLabel(L10n.string("Adjust body font size"))
+                        Text(L10n.string("pt")).foregroundStyle(.secondary)
+                    }
+                }
+                if !model.fontSizeIsValid {
+                    Label(L10n.string("Font size must be between 9 and 40 points"),
+                          systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.red)
+                        .accessibilityLabel(L10n.string("Font size must be between 9 and 40 points"))
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    FontFamilyPicker(
+                        label: L10n.string("Body font"),
+                        selection: $model.bodyFont,
+                        families: model.bodyFontFamilies,
+                        localizedNames: model.localizedFontNames,
+                        defaultLabel: L10n.string("System Default (SF Pro)"),
+                        availability: model.bodyFontAvailability,
+                        loading: model.fontsLoading,
+                        accessibilityIdentifier: "settings-body-font-picker",
+                        externalPresented: bodyPopoverBinding
+                    )
+                    FontSamplePreview(
+                        text: L10n.string("The quick brown fox jumps over the lazy dog 0123456789"),
+                        font: AppFonts.bodySwiftUIFont(family: model.bodyFont, size: previewSize)
+                    )
+                    if model.bodyFontAvailability == .notInstalled {
+                        Label(L10n.string("This font is not installed; body text falls back to SF Pro."),
+                              systemImage: "exclamationmark.triangle")
+                            .font(.callout)
+                            .foregroundStyle(.orange)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    FontFamilyPicker(
+                        label: L10n.string("Code font"),
+                        selection: $model.codeFont,
+                        families: model.fontFamilies,
+                        localizedNames: model.localizedFontNames,
+                        defaultLabel: L10n.string("System Default (SF Mono)"),
+                        availability: model.codeFontAvailability,
+                        loading: model.fontsLoading,
+                        accessibilityIdentifier: "settings-code-font-picker",
+                        externalPresented: codePopoverBinding
+                    )
+                    FontSamplePreview(
+                        text: L10n.string("let count = 0123456789; // il1I O0 {} [] =>"),
+                        font: AppFonts.codeSwiftUIFont(family: model.codeFont, size: max(12, previewSize - 1))
+                    )
+                    if model.codeFontAvailability == .notInstalled {
+                        Label(L10n.string("This font is not installed; code falls back to SF Mono."),
+                              systemImage: "exclamationmark.triangle")
+                            .font(.callout)
+                            .foregroundStyle(.orange)
+                    } else if model.codeFontAvailability == .notMonospaced {
+                        Label(L10n.string("This font is not monospaced; code falls back to SF Mono."),
+                              systemImage: "exclamationmark.triangle")
+                            .font(.callout)
+                            .foregroundStyle(.orange)
+                    }
+                }
+            }
+            Section(L10n.string("Toolbar")) {
+                Toggle(L10n.string("Show toolbar text labels"), isOn: $model.showToolbarLabels)
+                    .accessibilityIdentifier("settings-show-toolbar-labels")
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+private struct TypographyPreview: View {
+    @Bindable var model: SettingsModel
+    @Environment(\.colorScheme) private var currentScheme
+
+    private var scheme: ColorScheme {
+        switch model.appearanceChoice {
+        case "light": .light
+        case "dark": .dark
+        default: currentScheme
+        }
+    }
+
+    var body: some View {
+        let size = model.fontSizeIsValid ? model.fontSize : 15
+        let automatic = ReadingColumnLayout.automaticWidth(fontSize: size)
+        let custom = Double(model.readingWidthText.trimmingCharacters(in: .whitespacesAndNewlines))
+        let width = model.readingWidthIsValid ? (custom ?? automatic) : automatic
+        let spacing = MacTypography.bodyLineSpacing(fontSize: size, lineHeight: model.writing.lineHeight)
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(L10n.string("Live preview")).font(.headline)
+                Spacer()
+                Text(verbatim: String(format: "%.0f pt", width))
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            }
+            GeometryReader { proxy in
+                VStack(alignment: .leading, spacing: model.writing.paragraphSpacing) {
+                    Text(L10n.string("Morning light reaches the desk. I open my notebook and write down a thought before the day begins."))
+                        .lineSpacing(spacing)
+                        .lineLimit(2)
+                    Text(L10n.string("A few quiet minutes are enough to begin."))
+                        .lineLimit(1)
+                }
+                .font(AppFonts.bodySwiftUIFont(family: model.bodyFont, size: size))
+                .frame(width: max(1, proxy.size.width * min(1, width / ReadingColumnLayout.maximumTargetWidth)),
+                       alignment: .leading)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+            }
+            .frame(height: 112)
+            .padding(.horizontal, 16)
+            .clipped()
+            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(.quaternary))
+            .environment(\.colorScheme, scheme)
+            .accessibilityIdentifier("settings-typography-preview")
+        }
+    }
+}
+
+private struct EditorSettingsView: View {
+    @Bindable var model: SettingsModel
+
+    var body: some View {
+        Form {
+            Section(L10n.string("Scrolling")) {
+                Toggle(L10n.string("Scroll past the last line"), isOn: $model.writing.scrollPastEnd)
+                LabeledContent(L10n.string("Space below the last line")) {
+                    Slider(value: $model.writing.scrollPastEndRatio, in: 0.1...0.9, step: 0.05)
+                        .frame(width: 200)
+                        .accessibilityLabel(L10n.string("Space below the last line"))
+                    Text(model.writing.scrollPastEndRatio, format: .percent.precision(.fractionLength(0)))
+                        .monospacedDigit().frame(width: 52, alignment: .trailing)
+                }
+                .disabled(!model.writing.scrollPastEnd)
+                Toggle(L10n.string("Typewriter mode"), isOn: $model.writing.typewriterMode)
+                Text(L10n.string("Keep the current line near the center while typing. Allow at least 50% space below the last line to center it."))
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            Section(L10n.string("Switching views")) {
+                Toggle(L10n.string("Keep cursor position when switching views"), isOn: $model.writing.preserveCursorPosition)
+                Text(L10n.string("When off, switching between reading and editing starts at the top of the note."))
+                    .font(.callout).foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)

@@ -162,13 +162,70 @@ impl TryFrom<ApiAgentProfileInfo> for ApiAgentProfile {
 }
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct WritingSettingsInfo {
+    pub line_height: f64,
+    pub paragraph_spacing: f64,
+    pub scroll_past_end: bool,
+    pub scroll_past_end_ratio: f64,
+    pub typewriter_mode: bool,
+    pub preserve_cursor_position: bool,
+    pub quit_on_last_window_close: bool,
+    pub standalone_default_view: String,
+}
+
+impl From<hortus_config::WritingSettings> for WritingSettingsInfo {
+    fn from(value: hortus_config::WritingSettings) -> Self {
+        Self {
+            line_height: value.line_height,
+            paragraph_spacing: value.paragraph_spacing,
+            scroll_past_end: value.scroll_past_end,
+            scroll_past_end_ratio: value.scroll_past_end_ratio,
+            typewriter_mode: value.typewriter_mode,
+            preserve_cursor_position: value.preserve_cursor_position,
+            quit_on_last_window_close: value.quit_on_last_window_close,
+            standalone_default_view: value.standalone_default_view,
+        }
+    }
+}
+
+impl From<WritingSettingsInfo> for hortus_config::WritingSettings {
+    fn from(value: WritingSettingsInfo) -> Self {
+        Self {
+            line_height: value.line_height,
+            paragraph_spacing: value.paragraph_spacing,
+            scroll_past_end: value.scroll_past_end,
+            scroll_past_end_ratio: value.scroll_past_end_ratio,
+            typewriter_mode: value.typewriter_mode,
+            preserve_cursor_position: value.preserve_cursor_position,
+            quit_on_last_window_close: value.quit_on_last_window_close,
+            standalone_default_view: value.standalone_default_view,
+        }
+    }
+}
+
+#[uniffi::export]
+pub fn default_writing_settings() -> WritingSettingsInfo {
+    hortus_config::WritingSettings::default().into()
+}
+
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct DisplaySettingsInfo {
     pub color_scheme: String,
     pub reading_width: Option<f64>,
+    pub writing: WritingSettingsInfo,
 }
 
 #[uniffi::export]
 impl WorkspaceCore {
+    pub fn writing_settings(&self) -> Result<WritingSettingsInfo, CoreError> {
+        Ok(self
+            .store
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .writing_settings()?
+            .into())
+    }
+
     pub fn api_agent_profiles(&self) -> Result<Vec<ApiAgentProfileInfo>, CoreError> {
         self.store
             .lock()
@@ -249,6 +306,7 @@ impl WorkspaceCore {
                     display: display.map(|value| hortus_config::DisplaySettings {
                         color_scheme: value.color_scheme,
                         reading_width: value.reading_width,
+                        writing: value.writing.into(),
                     }),
                 },
                 expected_digest.as_deref(),

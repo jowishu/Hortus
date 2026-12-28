@@ -349,10 +349,10 @@ enum SettingsInspection {
         let directory = URL(fileURLWithPath: mediaDirectory, isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
 
-        // 1. 浅色设置 -> 通用页：正文字体、代码字体选择器与实时预览
-        stage = "font settings light general"
+        // 1. 浅色设置 -> 外观页：正文字体、代码字体选择器与实时预览
+        stage = "font settings light appearance"
         NSApp.appearance = NSAppearance(named: .aqua)
-        model.tab = .general
+        model.tab = .appearance
         model.fontSize = 15
         model.bodyFont = model.bodyFontFamilies.first { $0.caseInsensitiveCompare("Songti SC") == .orderedSame }
             ?? model.bodyFontFamilies.first { $0.caseInsensitiveCompare("Georgia") == .orderedSame }
@@ -363,10 +363,10 @@ enum SettingsInspection {
         let generalPath = directory.appendingPathComponent("\(prefix)-settings-general-light.png").path
         try await AppDelegate.snapshot(to: generalPath, window: window)
 
-        // 2. 深色设置 -> 通用页展开可搜索字体弹窗
+        // 2. 深色设置 -> 外观页展开可搜索字体弹窗
         stage = "font settings dark popover"
         NSApp.appearance = NSAppearance(named: .darkAqua)
-        model.tab = .general
+        model.tab = .appearance
         InspectionWindowPolicy.present(window)
         try await Task.sleep(for: .milliseconds(300))
         model.inspectionBodyFontPopoverPresented = true
@@ -379,7 +379,7 @@ enum SettingsInspection {
         // 3. 回退提示态：未安装正文字体 + 非等宽代码字体
         stage = "font settings fallback warning"
         NSApp.appearance = NSAppearance(named: .aqua)
-        model.tab = .general
+        model.tab = .appearance
         model.bodyFont = "MissingSerifFont"
         model.codeFont = "Georgia"
         InspectionWindowPolicy.present(window)

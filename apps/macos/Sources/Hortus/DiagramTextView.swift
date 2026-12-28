@@ -15,13 +15,31 @@ enum ReadingColumnLayout {
         }
     }
 
+    static let writingDidChange = Notification.Name("HortusWritingDidChange")
+    static var writing = defaultWritingSettings() {
+        didSet {
+            guard oldValue != writing else { return }
+            let typographyChanged = oldValue.lineHeight != writing.lineHeight
+                || oldValue.paragraphSpacing != writing.paragraphSpacing
+            if typographyChanged { typographyRevision &+= 1 }
+            if typographyChanged || oldValue.scrollPastEnd != writing.scrollPastEnd
+                || oldValue.scrollPastEndRatio != writing.scrollPastEndRatio {
+                NotificationCenter.default.post(name: writingDidChange, object: nil)
+            }
+        }
+    }
+    private(set) static var typographyRevision = 0
+
     static let minimumInset: CGFloat = 30
     static let minimumTargetWidth: CGFloat = 760
     static let maximumTargetWidth: CGFloat = 960
     static let defaultTargetWidth: CGFloat = 840
 
     static func targetWidth(fontSize: Double) -> CGFloat {
-        if let configuredWidth { return configuredWidth }
+        configuredWidth ?? automaticWidth(fontSize: fontSize)
+    }
+
+    static func automaticWidth(fontSize: Double) -> CGFloat {
         return min(maximumTargetWidth, max(minimumTargetWidth, (defaultTargetWidth * CGFloat(fontSize) / 15.0).rounded()))
     }
 
@@ -1200,7 +1218,27 @@ struct NoteText: NSViewRepresentable {
             selectionChanged()
             scheduleStyles()
             schedule(force: true, debounce: true)
+            centerTypedLineIfNeeded()
         }
+
+        // 等 TextKit 完成本次输入的选区和滚动更新。手动滚动、组合输入、选区变化均优先。
+        private func centerTypedLineIfNeeded() {
+            guard ReadingColumnLayout.writing.typewriterMode, let view, !userLiveScrolling,
+                  !loading, !isReadOnlySource, view.isEditable, !view.tableEditor.isActive else { return }
+            let caret = view.selectedRange()
+            let interaction = interactionGeneration
+            guard caret.length == 0, caret.location != NSNotFound else { return }
+            DispatchQueue.main.async { [weak self, weak view] in
+                guard let self, let view, self.view === view, view.editingCoordinator === self,
+                      self.interactionGeneration == interaction, !self.userLiveScrolling,
+                      ReadingColumnLayout.writing.typewriterMode, !view.isReading, view.isEditable,
+                      !view.compositionActive, !view.hasMarkedText(), !view.tableEditor.isActive,
+                      view.selectedRange() == caret, view.effectiveVisibleRect.height > 1,
+                      let line = view.characterLineRect(at: caret.location, ensureLayout: true) else { return }
+                view.restoreViewportAnchor(location: caret.location, offset: (view.effectiveVisibleRect.height - line.height) / 2)
+            }
+        }
+
         func textViewDidChangeSelection(_ notification: Notification) {
             guard !suppressSelection, !suppress, !loading, view?.compositionActive == false else { return }
             if let anchor = pendingInitialAnchor, !applyingInitialAnchor, let view {
@@ -3493,6 +3531,8 @@ final class DiagramTextView: NSTextView {
         usesAdaptiveColorMappingForDarkAppearance = true
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(contrastChanged), name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(contrastChanged), name: NSScroller.preferredScrollerStyleDidChangeNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(writingChanged),
+                                               name: ReadingColumnLayout.writingDidChange, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(readingWidthChanged),
                                                name: ReadingColumnLayout.widthDidChange, object: nil)
         #if DEBUG && HORTUS_DEBUG_INSPECTION
@@ -3513,6 +3553,16 @@ final class DiagramTextView: NSTextView {
     var increasedContrast: Bool {
         MacTextUtilities.increasedContrast(for: self, override: contrastForInspection)
     }
+    @objc private func writingChanged() {
+        guard !isEmbedded else { return }
+        needsLayout = true
+        if isReading {
+            readingCoordinator?.refresh(force: true)
+        } else {
+            editingCoordinator?.scheduleStyles(force: true)
+        }
+    }
+
     @objc private func readingWidthChanged() {
         guard !isEmbedded, !isMermaidDocument else { return }
         let previous = textContainerInset.width
@@ -4686,11 +4736,12 @@ final class DiagramTextView: NSTextView {
         } else { contentHeight = usageHeight }
         let width = isEmbedded ? frame.width
             : (enclosingScrollView as? DiagramScrollView)?.stableContentWidth ?? frame.width
-        // 编辑时允许末行滚到视口中间。只扩大滚动范围，不改正文或顶部内边距。
+        // 在编辑视图底部预留可调空间，不改正文或顶部内边距。
         // 每次都从 TextKit 内容高度重新计算，避免重复排版时累加留白。
         let viewportHeight = isEmbedded ? 0 : enclosingScrollView?.contentView.bounds.height ?? 0
-        let extraHeight = !isReading && isEditable && hostScroll != nil
-            ? max(0, floor(effectiveVisibleRect.height / 2) - textContainerInset.height)
+        let writing = ReadingColumnLayout.writing
+        let extraHeight = writing.scrollPastEnd && !isReading && isEditable && hostScroll != nil
+            ? max(0, floor(effectiveVisibleRect.height * writing.scrollPastEndRatio) - textContainerInset.height)
             : 0
         var height = max(viewportHeight, contentHeight + extraHeight)
         // TextKit 输入时会先按文字高度收缩文档，导致 NSClipView 把滚动位置夹回页底。

@@ -234,14 +234,14 @@ enum OpenRouter {
                 return .activatedStandaloneWindow(controllerID: existing.id)
             }
             let io = DocumentIO(session: session, url: URL(fileURLWithPath: canonicalPath))
+            let reading = application.writing.standaloneDefaultView == "reading"
             let document = NoteDocument(
                 io: io,
                 initial: initial,
-                prepareSourceStyles: true,
+                prepareSourceStyles: !reading,
                 standaloneDisplayPath: displayPath
             )
-            // 轻量编辑模式统一默认直接进入编辑态。
-            document.reading = false
+            document.reading = reading
             let controller = StandaloneDocumentController(
                 application: application,
                 core: core,

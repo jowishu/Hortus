@@ -506,7 +506,7 @@ struct M13Tests {
         let inlineCode = MacTypography.paragraphStyle(for: 16, fontSize: 15)
         let codeBlock = MacTypography.paragraphStyle(for: 32, fontSize: 15)
         #expect(readingBody.lineSpacing == 7)
-        #expect(readingBody.paragraphSpacing == 4)
+        #expect(readingBody.paragraphSpacing == 8)
         #expect(MacTypography.listParagraphSpacing(fontSize: 15) == 5)
         #expect(editingBody.lineSpacing == 7)
         #expect(editingBody.paragraphSpacing == readingBody.paragraphSpacing)

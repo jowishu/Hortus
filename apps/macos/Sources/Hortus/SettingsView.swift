@@ -231,6 +231,32 @@ private struct GeneralSettingsView: View {
 
     var body: some View {
         Form {
+            Section(L10n.string("Appearance")) {
+                Picker(L10n.string("Color scheme"), selection: $model.appearanceChoice) {
+                    Text(L10n.string("System")).tag("system")
+                    Text(L10n.string("Light")).tag("light")
+                    Text(L10n.string("Dark")).tag("dark")
+                }
+                .pickerStyle(.segmented)
+                .accessibilityIdentifier("settings-color-scheme")
+                LabeledContent(L10n.string("Reading width")) {
+                    HStack(spacing: 8) {
+                        TextField("", text: $model.readingWidthText, prompt: Text(L10n.string("Automatic")))
+                            .multilineTextAlignment(.trailing)
+                            .frame(width: 90)
+                            .accessibilityLabel(L10n.string("Reading width"))
+                            .accessibilityIdentifier("settings-reading-width")
+                        Text(L10n.string("pt")).foregroundStyle(.secondary)
+                        Button(L10n.string("Automatic")) { model.readingWidthText = "" }
+                            .disabled(model.readingWidthText.isEmpty)
+                    }
+                }
+                if !model.readingWidthIsValid {
+                    Label(L10n.string("Enter at least 120 pt or leave blank for automatic width"),
+                          systemImage: "exclamationmark.triangle")
+                        .foregroundStyle(.red)
+                }
+            }
             Section(L10n.string("Text")) {
                 LabeledContent(L10n.string("Body font size")) {
                     HStack(spacing: 8) {

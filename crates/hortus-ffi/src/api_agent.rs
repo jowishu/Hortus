@@ -161,6 +161,12 @@ impl TryFrom<ApiAgentProfileInfo> for ApiAgentProfile {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, uniffi::Record)]
+pub struct DisplaySettingsInfo {
+    pub color_scheme: String,
+    pub reading_width: Option<f64>,
+}
+
 #[uniffi::export]
 impl WorkspaceCore {
     pub fn api_agent_profiles(&self) -> Result<Vec<ApiAgentProfileInfo>, CoreError> {
@@ -182,6 +188,29 @@ impl WorkspaceCore {
         external_editor: Option<ExternalEditorConfigInfo>,
         expected_digest: Option<String>,
     ) -> Result<EditableConfigFullInfo, CoreError> {
+        self.save_editable_config_with_display(
+            input,
+            agent_profiles,
+            api_profiles,
+            agent_default_profile,
+            external_editor,
+            None,
+            expected_digest,
+        )
+    }
+
+    /// 将显示选项和其余设置作为一次带摘要检查的原子写入。
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_editable_config_with_display(
+        &self,
+        input: EditableConfigInputInfo,
+        agent_profiles: Vec<StructuredAgentProfileInfo>,
+        api_profiles: Vec<ApiAgentProfileInfo>,
+        agent_default_profile: Option<String>,
+        external_editor: Option<ExternalEditorConfigInfo>,
+        display: Option<DisplaySettingsInfo>,
+        expected_digest: Option<String>,
+    ) -> Result<EditableConfigFullInfo, CoreError> {
         let default_view = match input.default_view.as_str() {
             "reading" => ViewMode::Reading,
             "editing" => ViewMode::Editing,
@@ -200,7 +229,7 @@ impl WorkspaceCore {
             .store
             .lock()
             .unwrap_or_else(|error| error.into_inner())
-            .save_config_with_all_profiles(
+            .save_config_with_options(
                 &EditableConfigInput {
                     settings: Settings {
                         font_size: input.font_size,
@@ -213,9 +242,15 @@ impl WorkspaceCore {
                     agent_args: input.agent_args,
                 },
                 &profiles,
-                &api_profiles,
+                Some(&api_profiles),
                 agent_default_profile.as_deref(),
-                editor.as_ref(),
+                hortus_config::ConfigSaveOptions {
+                    external_editor: editor.as_ref(),
+                    display: display.map(|value| hortus_config::DisplaySettings {
+                        color_scheme: value.color_scheme,
+                        reading_width: value.reading_width,
+                    }),
+                },
                 expected_digest.as_deref(),
             )?;
         Ok(editable_config_full_info(saved))

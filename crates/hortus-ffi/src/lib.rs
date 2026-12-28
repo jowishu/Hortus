@@ -1489,6 +1489,15 @@ impl WorkspaceCore {
             .record_custom_agent_command(&command)?)
     }
 
+    /// 读取可选的正文目标宽度，单位为 pt。
+    pub fn reading_width(&self) -> Result<Option<f64>, CoreError> {
+        Ok(self
+            .store
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .reading_width()?)
+    }
+
     /// 读取顶层可选外观配色（`"system"` / `"light"` / `"dark"`）。
     pub fn color_scheme(&self) -> Result<String, CoreError> {
         Ok(self

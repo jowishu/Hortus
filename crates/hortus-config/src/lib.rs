@@ -507,6 +507,27 @@ pub struct EditableConfigInput {
     pub agent_args: Vec<String>,
 }
 
+/// 显式提交的显示选项。宽度为空表示恢复随字号自动计算。
+pub struct DisplaySettings {
+    pub color_scheme: String,
+    pub reading_width: Option<f64>,
+}
+
+#[derive(Default)]
+pub struct ConfigSaveOptions<'a> {
+    pub external_editor: Option<&'a ExternalEditorConfig>,
+    /// 未提供时保留现有显示配置，兼容其他平台及旧的保存接口。
+    pub display: Option<DisplaySettings>,
+}
+
+fn validate_reading_width(width: f64) -> io::Result<f64> {
+    if width.is_finite() && width >= 120.0 {
+        Ok(width)
+    } else {
+        Err(io::Error::other("config.reading_width_invalid"))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct AgentCommandStatus {
     pub available: bool,
@@ -783,8 +804,8 @@ pub(crate) fn set_value(table: &mut dyn toml_edit::TableLike, key: &str, value: 
     }
 }
 
-// toml_edit 把文件头和独立注释附在后一个键上。删除字体时把注释移交给相邻键。
-fn remove_font(document: &mut toml_edit::DocumentMut, key: &str) {
+// toml_edit 把文件头和独立注释附在后一个键上。删除设置时把注释移交给相邻键。
+fn remove_setting(document: &mut toml_edit::DocumentMut, key: &str) {
     let Some((name, item)) = document.get_key_value(key) else {
         return;
     };
@@ -1311,13 +1332,28 @@ impl Store {
         }
     }
 
-    fn read_color_scheme(&self) -> io::Result<Option<String>> {
+    /// 可选正文目标宽度（macOS 点数），缺省沿用客户端按字号计算的列宽。
+    pub fn reading_width(&self) -> io::Result<Option<f64>> {
+        self.display_config_document()?
+            .get("reading_width")
+            .map(|item| {
+                item.as_float()
+                    .or_else(|| item.as_integer().map(|n| n as f64))
+                    .ok_or_else(|| io::Error::other("config.reading_width_invalid"))
+                    .and_then(validate_reading_width)
+            })
+            .transpose()
+    }
+
+    fn display_config_document(&self) -> io::Result<toml_edit::DocumentMut> {
         let bytes = fs::read(self.config_path())?;
         let text = String::from_utf8(bytes).map_err(|_| io::Error::other("config.invalid_utf8"))?;
-        let document = text
-            .parse::<toml_edit::DocumentMut>()
-            .map_err(|_| io::Error::other("config.invalid_toml"))?;
-        document
+        text.parse::<toml_edit::DocumentMut>()
+            .map_err(|_| io::Error::other("config.invalid_toml"))
+    }
+
+    fn read_color_scheme(&self) -> io::Result<Option<String>> {
+        self.display_config_document()?
             .get("color_scheme")
             .map(|item| {
                 item.as_str()
@@ -1603,12 +1639,12 @@ impl Store {
         default_profile: Option<&str>,
         expected_digest: Option<&str>,
     ) -> io::Result<EditableConfig> {
-        self.save_config_inner(
+        self.save_config_with_options(
             input,
             profiles,
             None,
             default_profile,
-            None,
+            ConfigSaveOptions::default(),
             expected_digest,
         )
     }
@@ -1657,23 +1693,26 @@ impl Store {
         external_editor: &ExternalEditorConfig,
         expected_digest: Option<&str>,
     ) -> io::Result<EditableConfig> {
-        self.save_config_inner(
+        self.save_config_with_options(
             input,
             profiles,
             None,
             default_profile,
-            Some(external_editor),
+            ConfigSaveOptions {
+                external_editor: Some(external_editor),
+                display: None,
+            },
             expected_digest,
         )
     }
 
-    fn save_config_inner(
+    pub fn save_config_with_options(
         &self,
         input: &EditableConfigInput,
         profiles: &[AgentProfile],
         api_profiles: Option<&[ApiAgentProfile]>,
         default_profile: Option<&str>,
-        external_editor: Option<&ExternalEditorConfig>,
+        options: ConfigSaveOptions<'_>,
         expected_digest: Option<&str>,
     ) -> io::Result<EditableConfig> {
         let _guard = config_write_guard();
@@ -1785,11 +1824,21 @@ impl Store {
                 ViewMode::Editing => "editing",
             }),
         );
+        if let Some(display) = options.display {
+            let scheme = normalize_color_scheme(&display.color_scheme)?;
+            set_value(document.as_table_mut(), "color_scheme", scheme.into());
+            if let Some(width) = display.reading_width {
+                let width = validate_reading_width(width)?;
+                set_value(document.as_table_mut(), "reading_width", width.into());
+            } else {
+                remove_setting(&mut document, "reading_width");
+            }
+        }
         for (key, font) in fonts {
             if let Some(font) = font {
                 set_value(document.as_table_mut(), key, toml_edit::Value::from(font));
             } else {
-                remove_font(&mut document, key);
+                remove_setting(&mut document, key);
             }
         }
 
@@ -1858,7 +1907,7 @@ impl Store {
             set_value(table, "default_profile", toml_edit::Value::from(id));
         }
         api_agent::strip_api_keys(&mut document);
-        if let Some(editor) = external_editor {
+        if let Some(editor) = options.external_editor {
             external_editor::write_external_editor_to_doc(&mut document, editor)?;
         }
         atomic_write(&path, document.to_string().as_bytes())?;
@@ -3606,6 +3655,80 @@ path = "/tmp/example"
         assert!(Path::new(&launch.guide_file).exists());
         assert!(recent.iter().all(|path| path.exists()));
         assert!(!directory.join("guide-old-39.md").exists());
+    }
+
+    #[test]
+    fn reading_width_and_color_scheme_are_independent_and_preserved() {
+        let root = tempfile::TempDir::new().unwrap();
+        let store = diagram_store(&root);
+        let path = store.config_path();
+        assert_eq!(store.reading_width().unwrap(), None);
+        for raw in ["720", "720.0"] {
+            let text = format!("font_size = 15.0\ncolor_scheme = 'dark'\nreading_width = {raw}\n");
+            fs::write(&path, text).unwrap();
+            let settings = store.settings().unwrap();
+            let input = EditableConfigInput {
+                settings,
+                agent_command: None,
+                agent_args: vec![],
+            };
+            store.save_config(&input, None).unwrap();
+            assert_eq!(store.reading_width().unwrap(), Some(720.0));
+            assert_eq!(store.color_scheme().unwrap(), "dark");
+        }
+        for raw in ["0", "-10", "119.9", "nan", "inf", "'720'", "false"] {
+            let text = format!("color_scheme = 'light'\nreading_width = {raw}\n");
+            fs::write(&path, text).unwrap();
+            assert!(store.reading_width().is_err());
+            assert_eq!(store.color_scheme().unwrap(), "light");
+        }
+        fs::write(&path, "color_scheme = 'bad'\nreading_width = 640.5").unwrap();
+        assert!(store.color_scheme().is_err());
+        assert_eq!(store.reading_width().unwrap(), Some(640.5));
+        fs::write(&path, "[extra]\nreading_width = 500").unwrap();
+        assert_eq!(store.reading_width().unwrap(), None);
+    }
+
+    #[test]
+    fn saving_display_options_is_atomic_and_respects_external_changes() {
+        let root = tempfile::TempDir::new().unwrap();
+        let store = diagram_store(&root);
+        let path = store.config_path();
+        let original = "font_size = 15.0\nreading_width = 680 # keep\nextra_key = 42\n";
+        fs::write(&path, original).unwrap();
+        let input = EditableConfigInput {
+            settings: store.settings().unwrap(),
+            agent_command: None,
+            agent_args: vec![],
+        };
+        let save = |width, digest: Option<&str>| {
+            store.save_config_with_options(
+                &input,
+                &[],
+                None,
+                None,
+                ConfigSaveOptions {
+                    external_editor: None,
+                    display: Some(DisplaySettings {
+                        color_scheme: "dark".into(),
+                        reading_width: width,
+                    }),
+                },
+                digest,
+            )
+        };
+        let initial = store.editable_config().unwrap().digest;
+        assert!(save(Some(42.0), Some(&initial)).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        let saved = save(Some(720.0), Some(&initial)).unwrap();
+        assert_eq!(store.color_scheme().unwrap(), "dark");
+        assert_eq!(store.reading_width().unwrap(), Some(720.0));
+        assert!(save(None, Some(&initial)).is_err());
+        assert_eq!(store.reading_width().unwrap(), Some(720.0));
+        save(None, Some(&saved.digest)).unwrap();
+        assert_eq!(store.reading_width().unwrap(), None);
+        let text = fs::read_to_string(path).unwrap();
+        assert!(text.contains("# keep") && text.contains("extra_key = 42"));
     }
 
     #[test]

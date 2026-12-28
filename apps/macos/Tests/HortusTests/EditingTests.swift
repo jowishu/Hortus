@@ -114,6 +114,58 @@ struct EditingTests {
     }
     static let source = "前文😀\n\n```mermaid\nflowchart TB\nR[Root] --> A[Branch]\nA --> B[Leaf]\n```\n\n末尾\n"
 
+    @Test func scrollPastEndKeepsLastLineNearCenterWhileTyping() async throws {
+        let source = (0..<100).map { "正文第\($0)行" }.joined(separator: "\n")
+        let fixture = try Fixture(source)
+        let view = fixture.view
+        view.minimumDocumentHeightForTesting = 0
+        try await fixture.ready()
+        let clip = fixture.scroll.contentView
+        let end = (source as NSString).length
+        view.setSelectedRange(NSRange(location: end, length: 0))
+        for height: CGFloat in [540, 780, 400] {
+            fixture.window.setContentSize(NSSize(width: 760, height: height))
+            fixture.scroll.layoutSubtreeIfNeeded()
+            view.layoutSubtreeIfNeeded()
+            clip.scroll(to: CGPoint(x: 0, y: view.maxScrollY))
+            fixture.scroll.reflectScrolledClipView(clip)
+            fixture.layoutHost()
+            let line = try #require(view.characterLineRect(at: end - 1, ensureLayout: true))
+            #expect(abs(line.midY - view.effectiveVisibleRect.midY) < 36)
+            #expect(view.string == source)
+        }
+        let position = clip.bounds.minY
+        view.insertText("继续输入", replacementRange: view.selectedRange())
+        try await fixture.ready()
+        #expect(abs(clip.bounds.minY - position) <= 2)
+        view.insertNewline(nil)
+        view.insertText("新的一行", replacementRange: view.selectedRange())
+        try await fixture.ready()
+        #expect(abs(clip.bounds.minY - position) <= 2)
+        #expect(try await fixture.text() == source + "继续输入\n新的一行")
+
+        view.insertText("只剩一行", replacementRange: NSRange(location: 0, length: view.sourceUTF16Length))
+        try await fixture.ready()
+        #expect(abs(view.maxScrollY - view.minScrollY) <= 1)
+        await fixture.close()
+    }
+
+    @Test func scrollPastEndLeavesShortNotesAndReadingUnchanged() async throws {
+        let short = try Fixture("一行正文")
+        short.view.minimumDocumentHeightForTesting = 0
+        try await short.ready()
+        #expect(abs(short.view.maxScrollY - short.view.minScrollY) <= 1)
+        await short.close()
+
+        let reading = try ReadingTests.Fixture(String(repeating: "正文\n\n", count: 80) + "末行")
+        reading.view.minimumDocumentHeightForTesting = 0
+        try await reading.start()
+        let view = reading.view
+        let usage = try #require(view.textLayoutManager?.usageBoundsForTextContainer.maxY)
+        #expect(abs(view.frame.height - usage - 2 * view.textContainerInset.height) <= 1)
+        await reading.close()
+    }
+
     @Test func reattachingAfterEditsLoadsCurrentRevisionInsteadOfInitialText() async throws {
         let fixture = try Fixture(Self.source)
         try await fixture.ready()

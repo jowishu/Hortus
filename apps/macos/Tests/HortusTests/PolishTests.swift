@@ -16,6 +16,81 @@ struct PolishTests {
 
     // MARK: 3.3 居中舒适最大列宽
 
+    @Test func displayConfigAppliesAtStartupAndFallsBackPerKey() async throws {
+        let app = NSApplication.shared
+        let originalAppearance = app.appearance
+        let originalWidth = ReadingColumnLayout.configuredWidth
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer {
+            app.appearance = originalAppearance
+            ReadingColumnLayout.configuredWidth = originalWidth
+            try? FileManager.default.removeItem(at: root)
+        }
+        let config = root.appendingPathComponent("config")
+        let core = try WorkspaceCore.inDirectories(config: config.path, cache: root.appendingPathComponent("cache").path)
+        func load(_ text: String) async throws {
+            try ("font_size = 15.0\n" + text).write(to: config.appendingPathComponent("config.toml"),
+                                                  atomically: true, encoding: .utf8)
+            let application = ApplicationWorkspace()
+            await application.bootstrapCoreIfNeeded(core: core)
+            #expect(application.coreBootstrapped)
+        }
+        try await load("color_scheme = 'dark'\nreading_width = 720")
+        #expect(app.appearance?.name == .darkAqua)
+        #expect(ReadingColumnLayout.targetWidth(fontSize: 18) == 720)
+        #expect(ReadingColumnLayout.horizontalInset(availableWidth: 1400, fontSize: 15, isMmd: false, isEmbedded: false) == 340)
+        #expect(ReadingColumnLayout.horizontalInset(availableWidth: 680, fontSize: 15, isMmd: false, isEmbedded: false) == 30)
+        #expect(ReadingColumnLayout.horizontalInset(availableWidth: 1400, fontSize: 15, isMmd: true, isEmbedded: false) == 30)
+        #expect(ReadingColumnLayout.horizontalInset(availableWidth: 1400, fontSize: 15, isMmd: false, isEmbedded: true) == 30)
+        let reading = try ReadingTests.Fixture("# Test\n\nA paragraph.\n")
+        let editing = try EditingTests.Fixture("# Test\n\nA paragraph.\n")
+        reading.editing.window.setContentSize(NSSize(width: 1400, height: 600))
+        editing.window.setContentSize(NSSize(width: 1400, height: 600))
+        try await reading.start()
+        try await editing.ready()
+        reading.view.layoutSubtreeIfNeeded()
+        editing.view.layoutSubtreeIfNeeded()
+        #expect(abs(reading.view.layoutContentWidth - 720) <= 1)
+        #expect(abs(editing.view.layoutContentWidth - 720) <= 1)
+        let application = ApplicationWorkspace()
+        await application.bootstrapCoreIfNeeded(core: core)
+        let model = SettingsModel(application: application)
+        await model.load()
+        #expect(model.appearanceChoice == "dark")
+        #expect(model.readingWidthText == "720")
+        model.appearanceChoice = "light"
+        model.readingWidthText = "119"
+        #expect(!model.canSave)
+        #expect(await model.save() == false)
+        #expect(try core.colorScheme() == "dark")
+        #expect(try core.readingWidth() == 720)
+        model.readingWidthText = "640"
+        #expect(await model.save())
+        #expect(app.appearance?.name == .aqua)
+        #expect(try core.colorScheme() == "light")
+        #expect(try core.readingWidth() == 640)
+        #expect(abs(reading.view.layoutContentWidth - 640) <= 1)
+        #expect(abs(editing.view.layoutContentWidth - 640) <= 1)
+        model.readingWidthText = ""
+        model.appearanceChoice = "system"
+        #expect(await model.save())
+        #expect(try core.readingWidth() == nil)
+        #expect(app.appearance == nil)
+        #expect(abs(reading.view.layoutContentWidth - 840) <= 1)
+        #expect(abs(editing.view.layoutContentWidth - 840) <= 1)
+        await reading.close()
+        await editing.close()
+        try await load("color_scheme = 'light'\nreading_width = -2")
+        #expect(app.appearance?.name == .aqua)
+        #expect(ReadingColumnLayout.targetWidth(fontSize: 15) == 840)
+        try await load("color_scheme = 'bad'\nreading_width = 680.5")
+        #expect(app.appearance == nil)
+        #expect(ReadingColumnLayout.targetWidth(fontSize: 15) == 680.5)
+        try await load("color_scheme = 'system'")
+        #expect(app.appearance == nil)
+        #expect(ReadingColumnLayout.targetWidth(fontSize: 15) == 840)
+    }
+
     @Test func readingAndEditingShareCenteredColumnWidthAndMmdFillsWideWindow() async throws {
         #expect(ReadingColumnLayout.targetWidth(fontSize: 12) == 760)
         #expect(ReadingColumnLayout.targetWidth(fontSize: 15) == 840)

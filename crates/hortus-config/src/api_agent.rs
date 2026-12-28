@@ -226,12 +226,15 @@ impl Store {
         external_editor: Option<&ExternalEditorConfig>,
         expected_digest: Option<&str>,
     ) -> io::Result<EditableConfig> {
-        self.save_config_inner(
+        self.save_config_with_options(
             input,
             profiles,
             Some(api_profiles),
             default_profile,
-            external_editor,
+            crate::ConfigSaveOptions {
+                external_editor,
+                display: None,
+            },
             expected_digest,
         )
     }

@@ -3,21 +3,34 @@ import SwiftUI
 import HortusCore
 
 /// 阅读与编辑共享的舒适最大列宽计算：保持滚动容器铺满窗口，通过动态水平内边距居中正文。
+@MainActor
 enum ReadingColumnLayout {
+    // 文件夹和单文件窗口共享列宽。保存设置后通知已打开的视图重新排版。
+    static let widthDidChange = Notification.Name("HortusReadingWidthDidChange")
+    static var configuredWidth: CGFloat? {
+        didSet {
+            if configuredWidth != oldValue {
+                NotificationCenter.default.post(name: widthDidChange, object: nil)
+            }
+        }
+    }
+
     static let minimumInset: CGFloat = 30
     static let minimumTargetWidth: CGFloat = 760
     static let maximumTargetWidth: CGFloat = 960
     static let defaultTargetWidth: CGFloat = 840
 
     static func targetWidth(fontSize: Double) -> CGFloat {
-        min(maximumTargetWidth, max(minimumTargetWidth, (defaultTargetWidth * CGFloat(fontSize) / 15.0).rounded()))
+        if let configuredWidth { return configuredWidth }
+        return min(maximumTargetWidth, max(minimumTargetWidth, (defaultTargetWidth * CGFloat(fontSize) / 15.0).rounded()))
     }
 
     static func horizontalInset(availableWidth: CGFloat, fontSize: Double, isMmd: Bool, isEmbedded: Bool) -> CGFloat {
         guard !isEmbedded, !isMmd else { return minimumInset }
         let target = targetWidth(fontSize: fontSize)
         if availableWidth > target + minimumInset * 2 {
-            return floor((availableWidth - target) / 2)
+            let margin = (availableWidth - target) / 2
+            return configuredWidth == nil ? floor(margin) : margin
         }
         return minimumInset
     }
@@ -26,6 +39,7 @@ enum ReadingColumnLayout {
 /// 阅读与编辑共享的滚动容器：legacy 滚动条始终预留同一宽度，文档宽度不随其显隐变化。
 final class DiagramScrollView: NSScrollView {
     private var lastTopInset: CGFloat = 0
+    private var lastVisibleHeight: CGFloat = 0
 
     /// NSTextFinder 通过容器属性显隐查找栏；把真实变化交给正文，替代轮询。
     override var isFindBarVisible: Bool {
@@ -68,6 +82,13 @@ final class DiagramScrollView: NSScrollView {
         guard let documentView else { return }
         let width = stableContentWidth
         let visibleHeight = max(0, contentView.bounds.height - contentInsets.top - contentInsets.bottom)
+        // 只改变窗口高度或展开查找栏时，正文宽度不变，仍须更新文末滚动空间。
+        if abs(visibleHeight - lastVisibleHeight) > 0.5 {
+            lastVisibleHeight = visibleHeight
+            if let text = documentView as? DiagramTextView, text.isEditable, !text.isReading {
+                text.needsLayout = true
+            }
+        }
         let height = max(documentView.frame.height, visibleHeight)
         if abs(documentView.frame.width - width) > 0.25 || abs(documentView.frame.height - height) > 0.25 {
             documentView.setFrameSize(NSSize(width: width, height: height))
@@ -3472,6 +3493,8 @@ final class DiagramTextView: NSTextView {
         usesAdaptiveColorMappingForDarkAppearance = true
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(contrastChanged), name: NSWorkspace.accessibilityDisplayOptionsDidChangeNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(contrastChanged), name: NSScroller.preferredScrollerStyleDidChangeNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(readingWidthChanged),
+                                               name: ReadingColumnLayout.widthDidChange, object: nil)
         #if DEBUG && HORTUS_DEBUG_INSPECTION
         EditorCommandInspection.track(self)
         #endif
@@ -3490,6 +3513,13 @@ final class DiagramTextView: NSTextView {
     var increasedContrast: Bool {
         MacTextUtilities.increasedContrast(for: self, override: contrastForInspection)
     }
+    @objc private func readingWidthChanged() {
+        guard !isEmbedded, !isMermaidDocument else { return }
+        let previous = textContainerInset.width
+        updateColumnInset()
+        if previous != textContainerInset.width { onWidthOrThemeChange?() }
+    }
+
     @objc private func contrastChanged() { onWidthOrThemeChange?() }
     var sourceUTF16Length = 0
     var blocks: [NoteDiagram] = []
@@ -4656,11 +4686,20 @@ final class DiagramTextView: NSTextView {
         } else { contentHeight = usageHeight }
         let width = isEmbedded ? frame.width
             : (enclosingScrollView as? DiagramScrollView)?.stableContentWidth ?? frame.width
+        // 编辑时允许末行滚到视口中间。只扩大滚动范围，不改正文或顶部内边距。
+        // 每次都从 TextKit 内容高度重新计算，避免重复排版时累加留白。
+        let viewportHeight = isEmbedded ? 0 : enclosingScrollView?.contentView.bounds.height ?? 0
+        let extraHeight = !isReading && isEditable && hostScroll != nil
+            ? max(0, floor(effectiveVisibleRect.height / 2) - textContainerInset.height)
+            : 0
+        var height = max(viewportHeight, contentHeight + extraHeight)
+        // TextKit 输入时会先按文字高度收缩文档，导致 NSClipView 把滚动位置夹回页底。
+        // 用本轮排版的真实高度更新下限，删除文字或缩小窗口时也能随之降低。
+        if !isReading, hostScroll != nil, abs(minSize.height - height) > 0.5 {
+            minSize = NSSize(width: minSize.width, height: height)
+        }
         #if DEBUG
-        let height = max(isEmbedded ? 0 : enclosingScrollView?.contentView.bounds.height ?? 0, contentHeight,
-                         minimumDocumentHeightForTesting)
-        #else
-        let height = max(isEmbedded ? 0 : enclosingScrollView?.contentView.bounds.height ?? 0, contentHeight)
+        height = max(height, minimumDocumentHeightForTesting)
         #endif
         #if DEBUG && HORTUS_DEBUG_INSPECTION
         if abs(frame.height - height) > 0.5 {

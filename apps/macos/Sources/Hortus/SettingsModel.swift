@@ -62,6 +62,15 @@ final class SettingsModel {
     @ObservationIgnored private var inactiveCLIProfiles: [String: EditableAgentProfile] = [:]
     @ObservationIgnored private var inactiveAPIProfiles: [String: EditableApiAgentProfile] = [:]
     var tab: Tab = .general
+    var appearanceChoice = "system"
+    var readingWidthText = ""
+    private var trimmedWidth: String { readingWidthText.trimmingCharacters(in: .whitespacesAndNewlines) }
+    var readingWidthIsValid: Bool {
+        if trimmedWidth.isEmpty { return true }
+        guard let width = Double(trimmedWidth) else { return false }
+        return width.isFinite && width >= 120
+    }
+
     var fontSize = 15.0
     var defaultView = "reading"
     var bodyFont: String?
@@ -201,7 +210,7 @@ final class SettingsModel {
     }
 
     var canSave: Bool {
-        !saving && loaded && application.core != nil && fontSizeIsValid
+        !saving && loaded && application.core != nil && fontSizeIsValid && readingWidthIsValid
     }
 
     var profileIDs: [String] { agentProfiles.map(\.id) + api.profiles.map(\.id) }
@@ -363,18 +372,25 @@ final class SettingsModel {
         loading = true
         defer { loading = false }
         do {
-            let (info, apiProfiles, editorConfig) = try await Task.detached {
+            let (info, apiProfiles, editorConfig, display) = try await Task.detached {
                 let info = try core.editableConfigStructured()
                 let profiles = try core.apiAgentProfiles()
                 let editor = try core.externalEditorConfig()
+                let display = DisplaySettingsInfo(colorScheme: (try? core.colorScheme()) ?? "system",
+                                                  readingWidth: try? core.readingWidth())
                 guard try core.editableConfigStructured().digest == info.digest else {
                     throw CoreError.Failure(kind: "config.externally_modified")
                 }
-                return (info, profiles, editor)
+                return (info, profiles, editor, display)
             }.value
             api.load(apiProfiles)
             apply(info)
             applyExternalEditor(editorConfig)
+            appearanceChoice = display.colorScheme
+            readingWidthText = display.readingWidth.map { width in
+                if let integer = Int(exactly: width) { return String(integer) }
+                return String(width)
+            } ?? ""
             loaded = true
             statusMessage = nil
             statusIsError = false
@@ -1109,7 +1125,7 @@ final class SettingsModel {
     /// 保存成功后立即更新应用级默认值与所有已打开窗口；返回 `true` 仅当真正写盘成功。
     @discardableResult
     func save(force: Bool = false) async -> Bool {
-        guard let core = application.core, fontSizeIsValid, !saving else { return false }
+        guard let core = application.core, fontSizeIsValid, readingWidthIsValid, !saving else { return false }
         cancelAgentConnectionTest()
         saving = true
         defer { saving = false }
@@ -1166,16 +1182,19 @@ final class SettingsModel {
         do {
             let expected = force ? nil : digest
             let pendingShowToolbarLabels = showToolbarLabels
+            let display = DisplaySettingsInfo(colorScheme: appearanceChoice, readingWidth: Double(trimmedWidth))
             let apiProfiles = apiProfilesToSave
             let previousApiProfilesByID = Dictionary(uniqueKeysWithValues: application.apiAgentProfiles.map { ($0.id, $0) })
             let info = try await Task.detached {
-                try core.saveEditableConfigWithAllProfiles(input: input, agentProfiles: profilesToSave,
+                try core.saveEditableConfigWithDisplay(input: input, agentProfiles: profilesToSave,
                     apiProfiles: apiProfiles, agentDefaultProfile: defaultProfileToSave,
-                    externalEditor: editorToSave, expectedDigest: expected)
+                    externalEditor: editorToSave, display: display, expectedDigest: expected)
             }.value
             let pendingFetchedModels = lastFetchedApiModels
             api.applySavedProfiles(apiProfiles)
             let keysSaved = await api.commitKeys()
+            application.applyColorScheme(display.colorScheme)
+            ReadingColumnLayout.configuredWidth = display.readingWidth.map { CGFloat($0) }
             application.applyShowToolbarLabels(pendingShowToolbarLabels)
             apply(info)
             applyExternalEditor(editorToSave)

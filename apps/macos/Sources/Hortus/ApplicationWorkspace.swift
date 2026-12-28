@@ -228,6 +228,8 @@ final class ApplicationWorkspace {
                 (
                     layout: Result<String?, Error> { try service.layoutJson() },
                     session: Result<String, Error> { try service.sessionJson() },
+                    colorScheme: Result<String, Error> { try service.colorScheme() },
+                    readingWidth: Result<Double?, Error> { try service.readingWidth() },
                     fontSize: Result<Double, Error> { try service.fontSize() },
                     defaultView: Result<String, Error> { try service.defaultView() },
                     bodyFont: Result<String?, Error> { try service.bodyFont() },
@@ -238,6 +240,18 @@ final class ApplicationWorkspace {
                 )
             }.value
 
+            do {
+                self.applyColorScheme(try loaded.colorScheme.get())
+            } catch {
+                self.applyColorScheme("system")
+                self.recordDiagnostic("Hortus startup: color_scheme fallback to system (\(error))")
+            }
+            do {
+                ReadingColumnLayout.configuredWidth = try loaded.readingWidth.get().map { CGFloat($0) }
+            } catch {
+                ReadingColumnLayout.configuredWidth = nil
+                self.recordDiagnostic("Hortus startup: reading_width fallback to automatic (\(error))")
+            }
             switch loaded.fontSize {
             case let .success(size):
                 self.fontSize = size
@@ -717,6 +731,19 @@ final class ApplicationWorkspace {
         if let currentStandaloneID = keyStandaloneID,
            !standaloneRecords.contains(where: { $0.id == currentStandaloneID && !$0.closing }) {
             keyStandaloneID = nil
+        }
+    }
+
+    func applyColorScheme(_ scheme: String) {
+        #if DEBUG && HORTUS_DEBUG_INSPECTION
+        // 让自检参数继续优先于配置文件。
+        let overrides = ["--dark", "--light", "--simulate-high-contrast"]
+        if ProcessInfo.processInfo.arguments.contains(where: overrides.contains) { return }
+        #endif
+        switch scheme {
+        case "dark": NSApp?.appearance = NSAppearance(named: .darkAqua)
+        case "light": NSApp?.appearance = NSAppearance(named: .aqua)
+        default: NSApp?.appearance = nil
         }
     }
 

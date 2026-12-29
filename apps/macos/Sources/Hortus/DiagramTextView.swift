@@ -3457,6 +3457,44 @@ final class DiagramTextView: NSTextView {
         }
     }
 
+    private var scrollPastEndHeight: CGFloat {
+        let writing = ReadingColumnLayout.writing
+        guard writing.scrollPastEnd, !isReading, isEditable, hostScroll != nil else { return 0 }
+        return max(0, floor(effectiveVisibleRect.height * writing.scrollPastEndRatio) - textContainerInset.height)
+    }
+
+    // AppKit 会把刚越过视口底边的插入点居中，连同文末留白一起滚入。
+    // 普通输入只露出实际光标，手动滚动仍可使用完整的文档高度。
+    override func scrollRangeToVisible(_ range: NSRange) {
+        let extraHeight = scrollPastEndHeight
+        guard extraHeight > 0, !ReadingColumnLayout.writing.typewriterMode,
+              range.length == 0, range == selectedRange(), range.location != NSNotFound,
+              let scroll = hostScroll, let manager = textLayoutManager,
+              let content = manager.textContentManager,
+              let location = content.location(content.documentRange.location, offsetBy: range.location)
+        else { return super.scrollRangeToVisible(range) }
+
+        // 空末行和自动折行处需要插入点自身的矩形，不能用前一个字符的行高。
+        var caret = CGRect.zero
+        manager.enumerateTextSegments(in: NSTextRange(location: location), type: .selection,
+                                      options: .rangeNotRequired) { _, rect, _, _ in
+            caret = rect
+            return false
+        }
+        caret.origin.y += textContainerOrigin.y
+        let visible = effectiveVisibleRect
+        // 只拦截可能把留白带入视口的向下滚动。输入时文档高度有时比选区晚一帧更新。
+        guard caret.height > 0, caret.height <= visible.height, caret.minY >= visible.minY,
+              range.location == sourceUTF16Length || caret.midY + visible.height / 2 >= frame.height - extraHeight
+        else { return super.scrollRangeToVisible(range) }
+        guard caret.maxY > visible.maxY else { return }
+        let clip = scroll.contentView
+        var origin = clip.bounds.origin
+        origin.y = min(maxScrollY, origin.y + ceil(caret.maxY - visible.maxY))
+        clip.scroll(to: origin)
+        scroll.reflectScrolledClipView(clip)
+    }
+
     /// 先迁移原生视口，再按实际片段定位；避免长文的估算高度把目标夹在可视区外。
     func revealCharacter(at position: Int, length: Int = 0, alignTop: Bool = false, viewportOffset: CGFloat? = nil) {
         let clampedPosition = min(max(0, position), sourceUTF16Length)
@@ -3466,6 +3504,12 @@ final class DiagramTextView: NSTextView {
         _ = characterLineRect(at: clampedPosition, ensureLayout: true)
         needsLayout = true; layoutSubtreeIfNeeded()
         if (alignTop || viewportOffset != nil), let scroll = enclosingScrollView {
+            let manualSpace = viewportOffset == nil && !ReadingColumnLayout.writing.typewriterMode
+                ? scrollPastEndHeight : 0
+            if manualSpace > 0, clampedPosition == sourceUTF16Length {
+                scrollRangeToVisible(selectedRange())
+                return
+            }
             let clip = scroll.contentView
             let viewportHeight = effectiveVisibleRect.height
             let defaultTopPadding = min(40, max(16, viewportHeight * 0.08))
@@ -3474,7 +3518,7 @@ final class DiagramTextView: NSTextView {
                 needsLayout = true; layoutSubtreeIfNeeded()
                 guard let target = characterLineRect(at: clampedPosition, ensureLayout: false) ?? ensured else { break }
                 let minY = minScrollY
-                let maxY = maxScrollY
+                let maxY = max(minY, maxScrollY - manualSpace)
                 let desiredY: CGFloat
                 if clampedPosition >= sourceUTF16Length && viewportOffset == nil {
                     desiredY = maxY
@@ -4978,11 +5022,7 @@ final class DiagramTextView: NSTextView {
         // 在编辑视图底部预留可调空间，不改正文或顶部内边距。
         // 每次都从 TextKit 内容高度重新计算，避免重复排版时累加留白。
         let viewportHeight = isEmbedded ? 0 : enclosingScrollView?.contentView.bounds.height ?? 0
-        let writing = ReadingColumnLayout.writing
-        let extraHeight = writing.scrollPastEnd && !isReading && isEditable && hostScroll != nil
-            ? max(0, floor(effectiveVisibleRect.height * writing.scrollPastEndRatio) - textContainerInset.height)
-            : 0
-        var height = max(viewportHeight, contentHeight + extraHeight)
+        var height = max(viewportHeight, contentHeight + scrollPastEndHeight)
         // TextKit 输入时会先按文字高度收缩文档，导致 NSClipView 把滚动位置夹回页底。
         // 用本轮排版的真实高度更新下限，删除文字或缩小窗口时也能随之降低。
         if !isReading, hostScroll != nil, abs(minSize.height - height) > 0.5 {

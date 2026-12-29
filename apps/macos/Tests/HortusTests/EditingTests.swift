@@ -226,6 +226,67 @@ struct EditingTests {
         }
     }
 
+    @Test func scrollPastEndRequiresManualScrollingToShowBlankSpace() async throws {
+        let original = ReadingColumnLayout.writing
+        defer { ReadingColumnLayout.writing = original }
+        var settings = defaultWritingSettings()
+        settings.scrollPastEnd = true
+        settings.scrollPastEndRatio = 0.5
+        settings.typewriterMode = false
+        ReadingColumnLayout.writing = settings
+        let source = String(repeating: "段落正文\n\n", count: 48) + "末行"
+        let fixture = try Fixture(source)
+        let view = fixture.view
+        view.minimumDocumentHeightForTesting = 0
+        try await fixture.ready()
+        let clip = fixture.scroll.contentView
+        let end = source.utf16.count
+        view.revealCharacter(at: end, alignTop: true)
+        fixture.layoutHost()
+        let height = view.effectiveVisibleRect.height
+        #expect(view.maxScrollY - clip.bounds.minY > height * 0.4)
+
+        // 模拟光标刚好越过底边 8 点。原生居中会多滚接近半屏。
+        let line = try #require(view.characterLineRect(at: end - 1, ensureLayout: true))
+        clip.scroll(to: CGPoint(x: 0, y: line.maxY - height - view.scrollTopInset - 8))
+        fixture.scroll.reflectScrolledClipView(clip)
+        fixture.layoutHost()
+        let startY = clip.bounds.minY
+        view.insertText("A", replacementRange: view.selectedRange())
+        #expect(clip.bounds.minY - startY <= 10)
+        try await fixture.ready()
+        #expect(abs(clip.bounds.minY - startY - 8) <= 2)
+
+        let implicit = NSRange(location: NSNotFound, length: 0)
+        for _ in 0..<3 {
+            let before = clip.bounds.minY
+            view.insertNewline(nil)
+            try await fixture.ready()
+            let afterReturn = clip.bounds.minY
+            #expect(afterReturn > before && afterReturn - before < 50)
+            view.setMarkedText("zhong", selectedRange: NSRange(location: 5, length: 0), replacementRange: implicit)
+            #expect(view.hasMarkedText())
+            #expect(abs(clip.bounds.minY - afterReturn) <= 1)
+            view.insertText("中", replacementRange: implicit)
+            try await fixture.ready()
+            let current = try #require(view.characterLineRect(at: view.sourceUTF16Length - 1, ensureLayout: true))
+            #expect(abs(clip.bounds.minY - afterReturn) <= 1)
+            #expect(abs(view.effectiveVisibleRect.maxY - current.maxY) <= 2)
+        }
+        #expect(try await fixture.text() == source + "A\n中\n中\n中")
+        // 用户手动滚到一半留白后，后续输入不能把视口拉回底边。
+        clip.scroll(to: CGPoint(x: 0, y: view.maxScrollY))
+        fixture.scroll.reflectScrolledClipView(clip)
+        fixture.layoutHost()
+        let manualY = clip.bounds.minY
+        let last = try #require(view.characterLineRect(at: view.sourceUTF16Length - 1, ensureLayout: true))
+        #expect(abs(view.effectiveVisibleRect.midY - last.midY) < 36)
+        view.insertText("文", replacementRange: implicit)
+        try await fixture.ready()
+        #expect(abs(clip.bounds.minY - manualY) <= 1)
+        await fixture.close()
+    }
+
     @Test func scrollPastEndKeepsLastLineNearCenterWhileTyping() async throws {
         // 连续短行会合并为段落，确保最大测试窗口仍有足够的滚动空间。
         let body = (0..<100).map { "正文第\($0)行，连续输入时大纲跟随光标。" }.joined(separator: "\n")

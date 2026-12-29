@@ -732,6 +732,50 @@ fn render(
     render_full(text, mmd, front, diagram, spans, refs)
 }
 
+/// 只折叠普通段落里的软换行。块末空行、强制换行及列表、引用、代码的行结构不变。
+/// 范围覆盖换行及其两侧的排版空白，源码偏移仍按原始 UTF-16 长度推进。
+fn paragraph_breaks(
+    text: &str,
+    spans: &[(Kind, Range<usize>)],
+) -> Vec<(Range<usize>, &'static str)> {
+    // 拆块后缩进可能归到前一个块，单看当前块的首行无法识别缩进代码。
+    if !text.trim_end().contains(['\r', '\n'])
+        || spans.iter().any(|(kind, _)| {
+            matches!(
+                kind,
+                Kind::CodeBlock | Kind::Quote | Kind::OrderedList | Kind::UnorderedList
+            )
+        })
+    {
+        return Vec::new();
+    }
+    let mut events = Parser::new_ext(text, options()).into_offset_iter();
+    if !matches!(events.next(), Some((Event::Start(Tag::Paragraph), _))) {
+        return Vec::new();
+    }
+    let mut breaks = Vec::new();
+    for (event, range) in events {
+        if matches!(event, Event::End(pulldown_cmark::TagEnd::Paragraph)) {
+            break;
+        }
+        if !matches!(event, Event::SoftBreak) {
+            continue;
+        }
+        let left = text[..range.start].trim_end_matches([' ', '\t']);
+        let right = text[range.end..].trim_start_matches([' ', '\t']);
+        let markers = ['*', '_', '~', '`', '='];
+        let before = left.trim_end_matches(markers).chars().next_back();
+        let after = right.trim_start_matches(markers).chars().next();
+        let separator = if before.is_some_and(media::is_cjk) && after.is_some_and(media::is_cjk) {
+            ""
+        } else {
+            " "
+        };
+        breaks.push((left.len()..text.len() - right.len(), separator));
+    }
+    breaks
+}
+
 fn render_simple(text: &str, spans: &[(Kind, Range<usize>)]) -> Content {
     if text.contains('$') {
         return render_full(text, false, false, false, spans, &[]);
@@ -741,6 +785,7 @@ fn render_simple(text: &str, spans: &[(Kind, Range<usize>)]) -> Content {
     let mut source16 = 0;
     let mut display16 = 0;
     let mut first = 0;
+    let mut breaks = paragraph_breaks(text, spans).into_iter().peekable();
     while byte < text.len() {
         while first < spans.len() && spans[first].1.end <= byte {
             first += 1;
@@ -753,7 +798,17 @@ fn render_simple(text: &str, spans: &[(Kind, Range<usize>)]) -> Content {
             }
             index += 1;
         }
-        let character = text[byte..].chars().next().unwrap();
+        let mut character = text[byte..].chars().next().unwrap();
+        if let Some((range, separator)) = breaks.next_if(|(r, _)| r.start == byte) {
+            // 范围内只有 ASCII 空白。保留空格时将它映射到最后一个空白字符。
+            let skipped = range.len() - separator.len();
+            byte += skipped;
+            source16 += skipped;
+            if separator.is_empty() {
+                continue;
+            }
+            character = ' ';
+        }
         let source_end = source16 + character.len_utf16();
         if mask & 1 == 0 {
             let display_end = display16 + character.len_utf16();
@@ -1096,6 +1151,27 @@ fn render_full_inner(
                 (formula.source.end, value, masks[formula.source.start] & !1),
             );
             formulas.insert(formula.source.start, formula);
+        }
+    }
+    if !inline_context && !front && !result.diagram {
+        // 图片、表格和块级公式独占一行，保留其两侧的换行。
+        let boundaries: std::collections::HashSet<_> = attachments
+            .values()
+            .map(|(r, _)| r)
+            .chain(formulas.values().filter(|f| f.block).map(|f| &f.source))
+            .flat_map(|r| [r.start, r.end])
+            .collect();
+        for (range, separator) in paragraph_breaks(text, spans) {
+            if suppress[range.start]
+                || boundaries.contains(&range.start)
+                || boundaries.contains(&range.end)
+            {
+                continue;
+            }
+            replacements.insert(
+                range.start,
+                (range.end, separator.into(), masks[range.start] & !1),
+            );
         }
     }
     // 脚注定义是容器前缀；引用与 callout 标题会投影成可见文字。

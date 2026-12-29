@@ -3,6 +3,47 @@ use hortus_document::reading::Cache;
 use std::sync::Arc;
 
 #[test]
+fn prose_wraps_join_without_changing_source_offsets() {
+    let mut cache = Cache::default();
+    for (source, expected) in [
+        (
+            "开头。\n第二句。\n第三句。\n\n下一段",
+            "开头。第二句。第三句。\n\n下一段",
+        ),
+        (
+            "first word\r\n  next word\r\n\r\nlast",
+            "first word next word\r\n\r\nlast",
+        ),
+        ("first \nsecond\n**third**\n", "first second third\n"),
+        ("中文\n**加粗**\n继续\n", "中文加粗继续\n"),
+        ("混排 $x$。\n下一句\n\nend", "混排 \u{fffc}。下一句\n\nend"),
+        ("A\n$$x$$\nB", "A\n\u{fffc}\nB"),
+        ("first  \nsecond", "first  \nsecond"),
+        ("# 标题\n正文\n下一行", "标题\n正文下一行"),
+        ("```txt\none\ntwo\n```\n", "one\ntwo\n"),
+    ] {
+        let model = cache.model(source, false);
+        let actual: String = model
+            .blocks
+            .iter()
+            .map(|b| b.content.text.as_str())
+            .collect();
+        assert_eq!(actual, expected, "{source:?}");
+        assert_eq!(
+            model.blocks.last().unwrap().source.end,
+            source.encode_utf16().count()
+        );
+        for block in &model.blocks {
+            assert_eq!(
+                block.content.display_len(),
+                block.content.text.encode_utf16().count()
+            );
+        }
+        assert_same_rendering(&model, &Cache::default().model(source, false));
+    }
+}
+
+#[test]
 fn indented_list_markers_preserve_display_and_source_ranges() {
     let mut cases = Vec::new();
     for marker in ['-', '+', '*'] {

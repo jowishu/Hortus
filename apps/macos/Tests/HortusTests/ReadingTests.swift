@@ -427,6 +427,34 @@ struct ReadingTests {
         }
     }
 
+    @Test func proseLineBreaksWrapAsOneParagraphAndKeepOriginalSourcePositions() async throws {
+        let lines = [
+            "从宏观层面来看，使用 KVSender 和 KVReceiver 来管理数据的发送与接收。",
+            "实际的数据传输在后台线程中进行，提供了一套 Python 接口，用于与该线程进行交互。",
+            "所有操作均为非阻塞式，且支持轮询传输过程的状态。"
+        ]
+        let source = lines.joined(separator: "\n") + "\n\n下一段"
+        let displayed = lines.joined() + "\n\n下一段"
+        let f = try Fixture(source)
+        try await f.start()
+        #expect(f.view.string == displayed)
+        #expect(f.coordinator.model?.blocks.count == 2)
+        let manager = try #require(f.view.textLayoutManager)
+        let content = try #require(manager.textContentManager)
+        manager.ensureLayout(for: content.documentRange)
+        let first = try #require(manager.textLayoutFragment(for: content.documentRange.location))
+        #expect(first.textLineFragments.count > 1)
+        for term in ["KVReceiver", "实际", "Python", "所有操作", "下一段"] {
+            let original = (source as NSString).range(of: term).location
+            let rendered = (displayed as NSString).range(of: term).location
+            #expect(f.coordinator.displayPosition(source: original) == rendered)
+            #expect(f.coordinator.sourcePosition(at: rendered) == original)
+        }
+        #expect(try await f.editing.text() == source)
+        #expect(!f.document.dirty)
+        await f.close()
+    }
+
     @Test func displayCopySourceCopyFindAndHeadingRotor() async throws {
         let source = "# Heading😀\n\nA **bold** word and [[Target|Alias]].\n\n- [ ] Task\n"
         let f = try Fixture(source); try await f.start()

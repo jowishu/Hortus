@@ -700,6 +700,79 @@ struct M17Tests {
         await f.close()
     }
 
+    @Test func codeBlockLanguageFieldCommitsInPlaceAndUndoesOnce() async throws {
+        let source = "😀 文档\n\n```\ndef hello():\n    pass\n```\n\n```swift\nlet a = 1\n```\n"
+        let f = try EditingTests.Fixture(source)
+        try await ready(f)
+        let start = try offset("def hello", in: source)
+        let selection = NSRange(location: start + 4, length: 5)
+        f.view.setSelectedRange(selection)
+        f.layoutHost()
+        #expect(f.view.codeLanguageFields.count == 1)
+        let field = try #require(f.view.codeLanguageFields[start])
+        let copy = try #require(f.view.codeCopyButtons[start])
+        #expect(!field.frame.isEmpty && field.frame.maxX < copy.frame.minX)
+        #expect(abs(field.frame.midY - copy.frame.midY) <= 1)
+        #expect(f.view.hitTest(f.view.convert(CGPoint(x: field.frame.midX, y: field.frame.midY), to: f.view.superview)) === field)
+
+        func submit(_ value: String, command: Selector) throws {
+            try #require(f.window.makeFirstResponder(field))
+            let input = try #require(field.currentEditor() as? NSTextView)
+            input.string = value
+            input.doCommand(by: command)
+        }
+        try submit("  ", command: #selector(NSResponder.insertNewline(_:)))
+        #expect(f.view.string == source && !f.document.dirty)
+        try submit("rust", command: #selector(NSResponder.cancelOperation(_:)))
+        #expect(f.view.string == source && !f.document.dirty)
+        #expect(field.stringValue.isEmpty)
+        try submit(" python ", command: #selector(NSResponder.insertNewline(_:)))
+        try await ready(f)
+        let expected = (source as NSString).replacingCharacters(in: NSRange(location: start - 1, length: 0), with: "python")
+        #expect(f.window.firstResponder === f.view)
+        #expect(f.view.string == expected)
+        #expect(try await f.text() == expected)
+        #expect(f.view.selectedRange() == NSRange(location: selection.location + 6, length: selection.length))
+        #expect(f.view.codeLanguageFields.isEmpty)
+        #expect(try fragment(f.view, at: start + 6).codeBlockLanguage == "python")
+        let line = try paragraph(f.view, at: start + 6)
+        #expect(line.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor == CodeSyntaxPalette.dynamicColor(for: .keyword))
+        f.view.undoManager?.undo()
+        try await ready(f)
+        #expect(f.view.string == source)
+        #expect(try await f.text() == source)
+        f.view.undoManager?.redo()
+        try await ready(f)
+        #expect(f.view.string == expected)
+        await f.close()
+    }
+
+    @Test func codeBlockLanguageFieldPreservesLongFencesAndRespectsModes() async throws {
+        let source = "Intro\n\n  ~~~~  \nint x;\n  ~~~~\n\nEnd"
+        let f = try EditingTests.Fixture(source)
+        try await ready(f)
+        let field = try #require(f.view.codeLanguageFields.values.first)
+        let code = field.block
+        f.view.setSourceMode(true)
+        try await ready(f)
+        #expect(f.view.codeLanguageFields.isEmpty)
+        f.view.addCodeBlockLanguage("swift", to: code)
+        #expect(f.view.string == source)
+        f.view.setSourceMode(false)
+        try await ready(f)
+        f.view.addCodeBlockLanguage("c++", to: code)
+        try await ready(f)
+        #expect(f.view.string == "Intro\n\n  ~~~~c++  \nint x;\n  ~~~~\n\nEnd")
+        f.view.addCodeBlockLanguage("rust", to: code)
+        #expect(f.view.string == "Intro\n\n  ~~~~c++  \nint x;\n  ~~~~\n\nEnd")
+        await f.close()
+
+        let reading = try ReadingTests.Fixture(source)
+        try await reading.start()
+        #expect(reading.view.codeLanguageFields.isEmpty)
+        await reading.close()
+    }
+
     @Test func codeBlockCopyButtonCopiesPureBodyWithoutStealingFocusOrUnfolding() async throws {
         let source = "Intro\n\n```python\ndef add(a, b):\n    return a + b\n```\n\nOutro\n"
         let f = try EditingTests.Fixture(source)

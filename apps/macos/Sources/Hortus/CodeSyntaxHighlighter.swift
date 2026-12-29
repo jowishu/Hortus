@@ -420,6 +420,61 @@ final class CodeBlockCopyButton: NSButton {
     }
 }
 
+/// 标题栏中的临时输入，仅在回车确认时修改 Markdown。
+@MainActor
+final class CodeBlockLanguageField: NSTextField, NSTextFieldDelegate {
+    let block: CodeBlockDescriptor
+
+    init(block: CodeBlockDescriptor) {
+        self.block = block
+        super.init(frame: .zero)
+        isBordered = false
+        drawsBackground = false
+        isEditable = true
+        cell?.usesSingleLineMode = true
+        lineBreakMode = .byTruncatingTail
+        focusRingType = .none
+        textColor = .labelColor
+        let title = L10n.string("Add Language")
+        placeholderAttributedString = NSAttributedString(string: "＋ " + title,
+                                                        attributes: [.foregroundColor: NSColor.secondaryLabelColor])
+        toolTip = L10n.string("Enter a language and press Return. Press Esc to cancel.")
+        setAccessibilityIdentifier("code-block-add-language")
+        setAccessibilityLabel(title)
+        delegate = self
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
+
+    func controlTextDidEndEditing(_ notification: Notification) {
+        stringValue = ""
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
+        guard let editor = superview as? DiagramTextView, !textView.hasMarkedText() else { return false }
+        switch command {
+        case #selector(NSResponder.cancelOperation(_:)):
+            window?.makeFirstResponder(editor)
+        case #selector(NSResponder.insertNewline(_:)):
+            let language = textView.string.trimmingCharacters(in: .whitespaces)
+            guard !language.isEmpty else {
+                window?.makeFirstResponder(editor)
+                return true
+            }
+            guard language.allSatisfy({ $0.isLetter || $0.isNumber || "_+.#-".contains($0) }) else {
+                NSSound.beep()
+                textView.selectAll(nil)
+                return true
+            }
+            guard window?.makeFirstResponder(editor) == true else { return true }
+            editor.addCodeBlockLanguage(language, to: block)
+        default:
+            return false
+        }
+        return true
+    }
+}
+
 /// 零外部依赖多语言词法高亮器与 Markdown 围栏解析工具。
 enum CodeSyntaxHighlighter {
     struct OpeningFenceInfo: Equatable, Sendable {

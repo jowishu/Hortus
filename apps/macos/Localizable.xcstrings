@@ -6945,6 +6945,38 @@
         }
       }
     },
+    "Add Language": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Add Language"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "添加语言"
+          }
+        }
+      }
+    },
+    "Enter a language and press Return. Press Esc to cancel.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Enter a language and press Return. Press Esc to cancel."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "输入语言名，按回车确认，按 Esc 取消。"
+          }
+        }
+      }
+    },
     "Copy Code": {
       "localizations": {
         "en": {

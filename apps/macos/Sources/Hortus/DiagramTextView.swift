@@ -3627,6 +3627,7 @@ final class DiagramTextView: NSTextView {
     var compositionActive: Bool { settingMarked || hasMarkedText() }
     var sourceMode = false
     var codeCopyButtons: [Int: CodeBlockCopyButton] = [:]
+    private(set) var codeLanguageFields: [Int: CodeBlockLanguageField] = [:]
     var pendingExpandedCodeBlock: (oldRange: NSRange, newBlock: EditingTypography.Block)?
     // 只追踪最近自动补出的闭围栏。原文和粘贴的代码块仍按原有嵌套规则处理。
     private var pairedFence: (openingEnd: Int, closing: NSRange)?
@@ -3807,7 +3808,7 @@ final class DiagramTextView: NSTextView {
         inlineMathInvalidation = nil
         mathParagraphs.removeAll(keepingCapacity: true)
         clearFormulaTooltips()
-        clearCodeCopyButtons()
+        clearCodeHeaderControls()
         blocks = []
         expanded = []
         installedExpanded = []
@@ -3850,12 +3851,31 @@ final class DiagramTextView: NSTextView {
         layoutSubtreeIfNeeded()
     }
 
-    func clearCodeCopyButtons() {
+    private func layoutLanguageField(for block: CodeBlockDescriptor, in header: CGRect, fontFamily: String?) {
+        let key = block.bodyRange.location
+        let field: CodeBlockLanguageField
+        if let existing = codeLanguageFields[key], existing.block == block {
+            field = existing
+        } else {
+            codeLanguageFields[key]?.removeFromSuperview()
+            field = CodeBlockLanguageField(block: block)
+            codeLanguageFields[key] = field
+            addSubview(field)
+        }
+        let font = AppFonts.codeFont(family: fontFamily, size: max(10, floor(header.height * 0.42)), weight: .medium)
+        if field.font != font { field.font = font }
+        let height = min(header.height, ceil(field.intrinsicContentSize.height))
+        field.frame = CGRect(x: header.minX, y: floor(header.midY - height / 2), width: header.width, height: height)
+    }
+
+    func clearCodeHeaderControls() {
         for button in codeCopyButtons.values {
             button.cancelFeedback()
             button.removeFromSuperview()
         }
         codeCopyButtons.removeAll(keepingCapacity: false)
+        for field in codeLanguageFields.values { field.removeFromSuperview() }
+        codeLanguageFields.removeAll()
     }
 
     func resetActiveEditingLineRanges() {
@@ -4030,6 +4050,48 @@ final class DiagramTextView: NSTextView {
             }
         }
         return false
+    }
+
+    func addCodeBlockLanguage(_ language: String, to block: CodeBlockDescriptor) {
+        guard isLivePreviewDocument, isEditable, !compositionActive, !language.isEmpty,
+              block.language == nil, block.isTopLevel, block.isFenced,
+              collapsedTypographyBlock(at: block.bodyRange.location)?.codeBlock == block,
+              let storage = textStorage, NSMaxRange(block.range) <= storage.length else { return }
+        let line = storage.mutableString.substring(with: block.openingLine)
+        guard let fence = CodeSyntaxHighlighter.parseOpeningFence(line: line),
+              fence.language == nil, fence.fenceCount == block.fenceCount, fence.fenceChar == block.fenceChar,
+              let start = CodeSyntaxHighlighter.openingFenceOffset(in: line) else { return }
+
+        // 保留原有缩进、围栏长度、属性和换行符。选区在代码内时仍指向原来的字符。
+        let target = NSRange(location: block.openingLine.location + start + fence.fenceCount, length: 0)
+        let insertion = language + (fence.info.first?.isWhitespace == false ? " " : "")
+        let delta = insertion.utf16.count
+        let selection = selectedRange()
+        var updated = block
+        updated.language = language
+        updated.range.length += delta
+        updated.openingLine.length += delta
+        updated.bodyRange.location += delta
+        updated.closingLine.location += delta
+        let replacement = EditingTypography.Block(range: updated.range,
+            hidden: [updated.openingLine, updated.closingLine], properties: nil, codeBlock: updated)
+
+        breakUndoCoalescing()
+        guard shouldChangeText(in: target, replacementString: insertion) else { return }
+        pendingExpandedCodeBlock = (block.range, replacement)
+        storage.replaceCharacters(in: target, with: insertion)
+        pendingExpandedCodeBlock = nil
+        sourceStyling?.replaceCodeBlock(matching: block.range, with: updated)
+        if NSLocationInRange(selection.location, block.bodyRange), NSMaxRange(selection) <= NSMaxRange(block.bodyRange) {
+            setSelectedRange(NSRange(location: selection.location + delta, length: selection.length))
+        } else {
+            setSelectedRange(NSRange(location: updated.bodyRange.location, length: 0))
+        }
+        didChangeText()
+        breakUndoCoalescing()
+        undoManager?.setActionName(L10n.string("Add Language"))
+        invalidateEnclosingCodeBlockSyntaxIfNeeded()
+        UndoMenuState.scheduleRefresh()
     }
 
     private func invalidateEnclosingCodeBlockSyntaxIfNeeded() {
@@ -5105,7 +5167,7 @@ final class DiagramTextView: NSTextView {
         inlineMathInvalidation = nil
         clearFormulaAccessibility()
         clearFormulaTooltips()
-        clearCodeCopyButtons()
+        clearCodeHeaderControls()
         blocks = []
         expanded = []
         installedExpanded = []
@@ -5185,6 +5247,7 @@ final class DiagramTextView: NSTextView {
         var visibleMedia = Set<ObjectIdentifier>()
         var visibleMath = Set<ObjectIdentifier>()
         var visibleCodeCopyOffsets = Set<Int>()
+        var visibleLanguageOffsets = Set<Int>()
         let oldInlineViews = inlineMathViews
         let retainedInline = Dictionary(oldInlineViews.map { (ObjectIdentifier($0.attachment), $0) }, uniquingKeysWith: { first, _ in first })
         var mounted = Set<ObjectIdentifier>()
@@ -5248,6 +5311,15 @@ final class DiagramTextView: NSTextView {
                         )
                         if button.superview !== self { self.addSubview(button) }
                         button.isHidden = false
+                        if self.isLivePreviewDocument, self.isEditable, descriptor.language == nil {
+                            let left = floor(self.textContainerInset.width + cardBounds.minX + 10)
+                            let width = min(180, button.frame.minX - left - 6)
+                            if width > 0 {
+                                visibleLanguageOffsets.insert(key)
+                                let header = CGRect(x: left, y: headerTop, width: width, height: fragment.codeBlockHeaderHeight)
+                                self.layoutLanguageField(for: descriptor, in: header, fontFamily: fragment.codeFontFamily)
+                            }
+                        }
                     }
                 }
             }
@@ -5344,6 +5416,9 @@ final class DiagramTextView: NSTextView {
         for math in mathViews where !visibleMath.contains(ObjectIdentifier(math)) { math.isHidden = true }
         for key in Array(codeCopyButtons.keys) where !visibleCodeCopyOffsets.contains(key) {
             codeCopyButtons.removeValue(forKey: key)?.removeFromSuperview()
+        }
+        for key in Array(codeLanguageFields.keys) where !visibleLanguageOffsets.contains(key) {
+            codeLanguageFields.removeValue(forKey: key)?.removeFromSuperview()
         }
         oldInlineViews.filter { old in !inlineMathViews.contains { $0 === old } }.forEach { $0.removeFromSuperview() }
         if !isReading && tableEditor.isActive {

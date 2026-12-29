@@ -319,6 +319,73 @@ struct M17Tests {
 
     // MARK: - A3：代码块原位编辑、实时词法高亮与围栏安全回归
 
+    @Test func commentMarkersInProseAndCodeKeepSourceAndSyntaxColors() async throws {
+        let source = """
+        # 标题
+
+        中文😀 // TODO: 补充文档
+        //fixme：修复边界
+
+        https://TODO:8080/path // TODO_LIST: 普通文字
+        `// NOTE: 行内代码`
+
+        ~~~swift
+        let text = "// BUG: 字符串" // HACK: 临时处理
+        /* FIXME: 检查 */
+        // fix a bug in the parser
+        //XXX: 待确认
+        ~~~
+
+        ~~~python
+        # NOTE: 注释
+        ~~~
+        """
+        func check(_ view: DiagramTextView) throws {
+            func color(_ needle: String, at index: Int = 0) throws -> NSColor {
+                let position = try offset(needle, in: view.string) + index
+                let line = (view.string as NSString).lineRange(for: NSRange(location: position, length: 0))
+                let displayed = try paragraph(view, at: position)
+                return try #require(displayed.attribute(.foregroundColor, at: position - line.location, effectiveRange: nil) as? NSColor)
+            }
+            #expect(try color("TODO: 补充") == CalloutTheme.dynamicTitleColor(for: .warning))
+            #expect(try color("TODO: 补充", at: 4) == color("TODO: 补充"))
+            #expect(try color("补充文档") != color("TODO: 补充"))
+            #expect(try color("fixme：", at: 5) == CalloutTheme.dynamicTitleColor(for: .danger))
+            #expect(try color("TODO:8080") != color("TODO: 补充"))
+            #expect(try color("TODO_LIST") != color("TODO: 补充"))
+            #expect(try color("NOTE: 行内") != CalloutTheme.dynamicTitleColor(for: .note))
+            #expect(try color("BUG: 字符串") == CodeSyntaxPalette.dynamicColor(for: .string))
+            #expect(try color("HACK: 临时") == CalloutTheme.dynamicTitleColor(for: .example))
+            #expect(try color("临时处理") == CodeSyntaxPalette.dynamicColor(for: .comment))
+            #expect(try color("FIXME: 检查") == CalloutTheme.dynamicTitleColor(for: .danger))
+            #expect(try color("bug in") == CodeSyntaxPalette.dynamicColor(for: .comment))
+            #expect(try color("XXX: 待确认") == CalloutTheme.dynamicTitleColor(for: .danger))
+            #expect(try color("NOTE: 注释") == CalloutTheme.dynamicTitleColor(for: .note))
+        }
+        let editing = try EditingTests.Fixture(source)
+        try await ready(editing)
+        try check(editing.view)
+        editing.view.setSelectedRange(NSRange(location: try offset("补充文档", in: source), length: 0))
+        editing.layoutHost()
+        try check(editing.view)
+        editing.view.setSourceMode(true)
+        try await ready(editing)
+        let todo = try offset("TODO: 补充", in: source)
+        let raw = try paragraph(editing.view, at: todo)
+        let line = (source as NSString).lineRange(for: NSRange(location: todo, length: 0))
+        let rawColor = raw.attribute(.foregroundColor, at: todo - line.location, effectiveRange: nil) as? NSColor
+        #expect(rawColor != CalloutTheme.dynamicTitleColor(for: .warning))
+        #expect(editing.view.string == source)
+        #expect(!editing.document.dirty)
+        #expect(editing.view.undoManager?.canUndo != true)
+        await editing.close()
+
+        let reading = try ReadingTests.Fixture(source)
+        try await reading.start()
+        try check(reading.view)
+        await reading.close()
+    }
+
     @Test func codeSyntaxHighlighterCoversAllLanguagesAndSemanticsSafely() {
         let samples: [(String, String)] = [
             ("rust", "#[derive(Debug)]\nfn main() -> Result<i32, String> {\n    // comment\n    let s = r#\"hello\"#;\n    println!(\"{}\", 42);\n    Ok(0)\n}"),

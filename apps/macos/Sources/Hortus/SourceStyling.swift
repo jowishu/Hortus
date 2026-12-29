@@ -2092,6 +2092,43 @@ final class SourceStyling {
         view.needsDisplay = true
     }
 
+    // 只在显示副本上着色。正文要求显式的 // 前缀，代码中由词法分析器界定注释。
+    private static let markerPattern = #"((TODO|FIXME|BUG|HACK|XXX|NOTE|WARNING)(?:[ \t]*[:：]|(?=\s|$)))"#
+    private static let proseMarker = try! NSRegularExpression(
+        pattern: #"(?<![:/\w])//[ \t]*"# + markerPattern, options: .caseInsensitive
+    )
+    private static let commentMarker = try! NSRegularExpression(
+        // 只认注释开头的标记，避免把说明中的普通词（例如 “fix a bug”）染色。
+        pattern: #"^(?:[ \t]*(?://+|#+|--|/\*+|\*+|<!--))?[ \t]*"# + markerPattern, options: .caseInsensitive
+    )
+
+    private func highlightMarkers(
+        in result: NSMutableAttributedString, paragraphStart: Int, comment: NSRange? = nil, marked: NSRange
+    ) {
+        let text = result.string
+        guard comment != nil || text.contains("//") else { return }
+        let pattern = comment == nil ? Self.proseMarker : Self.commentMarker
+        let search = comment ?? NSRange(location: 0, length: result.length)
+        for match in pattern.matches(in: text, range: search) {
+            let local = match.range(at: 1)
+            let target = NSRange(location: paragraphStart + local.location, length: local.length)
+            if marked.location != NSNotFound && NSIntersectionRange(marked, target).length > 0 { continue }
+            if comment == nil {
+                let style = SourceStyleMask(rawValue: mask(at: target.location))
+                if style.containsAny([.code, .fencedCode, .link, .image, .frontmatter, .comment, .marker]) { continue }
+            }
+            let kind: CalloutKind
+            switch (text as NSString).substring(with: match.range(at: 2)).uppercased() {
+            case "FIXME", "BUG", "XXX": kind = .danger
+            case "HACK": kind = .example
+            case "NOTE": kind = .note
+            default: kind = .warning
+            }
+            let color = CalloutTheme.dynamicTitleColor(for: kind)
+            result.addAttributes([.foregroundColor: color, .backgroundColor: color.withAlphaComponent(0.13)], range: local)
+        }
+    }
+
     func paragraph(_ source: NSAttributedString, range: NSRange, in view: DiagramTextView) -> NSAttributedString {
         let result = NSMutableAttributedString(attributedString: source)
         let marked = view.compositionActive ? view.markedRange() : NSRange(location: NSNotFound, length: 0)
@@ -2165,6 +2202,7 @@ final class SourceStyling {
                 apply(styledAttributes(for: run.mask | codeMask | SourceStyleMask.unresolved.rawValue, at: missingTarget.location), missingTarget)
             }
         }
+        let showMarkers = view.isMarkdownDocument && !view.sourceMode
         if !isMmd,
            let block = codeBlock(overlapping: range),
            block.isFenced,
@@ -2225,9 +2263,15 @@ final class SourceStyling {
                                                     range: NSRange(location: NSMaxRange(blocked) - range.location, length: NSMaxRange(target) - NSMaxRange(blocked)))
                             }
                         }
+                        if showMarkers && span.kind == .comment {
+                            let local = NSRange(location: target.location - range.location, length: target.length)
+                            highlightMarkers(in: result, paragraphStart: range.location, comment: local, marked: marked)
+                        }
                     }
                 }
             }
+        } else if showMarkers {
+            highlightMarkers(in: result, paragraphStart: range.location, marked: marked)
         }
         if view.isReading {
             for (local, unit) in result.string.utf16.enumerated() where unit == 0xfffc {

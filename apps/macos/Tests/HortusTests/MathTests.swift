@@ -268,6 +268,57 @@ struct MathTests {
         }
     }
 
+    @Test func adjacentDisplayMathKeepsBothViewsInReadingAndLivePreview() async throws {
+        let source = """
+        两个公式
+
+        $$
+        TP = Attn\\_TP * Attn\\_DP
+        $$
+        $$
+        TP = MoE\\_TP * EP * MoE\\_DP
+        $$
+
+        ## Scheduler 分析
+        """
+        func checkFormulas(_ view: DiagramTextView) throws {
+            let formulas = view.mathViews
+            try #require(formulas.count == 2)
+            #expect(formulas[0].item.prepared.block.latex.contains("Attn"))
+            #expect(formulas[1].item.prepared.block.latex.contains("MoE"))
+            for formula in formulas {
+                #expect(formula.item.prepared.math != nil)
+                #expect(!formula.isHidden, "公式未显示 \(formula.item.prepared.block.latex)，阅读模式 \(view.isReading)")
+                #expect(!formula.frame.isEmpty)
+            }
+            #expect(formulas[0].frame.maxY <= formulas[1].frame.minY)
+        }
+
+        let reading = try ReadingTests.Fixture(source)
+        try await reading.start(mathService: Self.service())
+        try checkFormulas(reading.view)
+        await reading.close()
+
+        let editing = try M14Tests.EditingMathFixture(source)
+        try await editing.ready()
+        let end = (source as NSString).length
+        editing.view.setSelectedRange(NSRange(location: end, length: 0))
+        editing.layoutHost()
+        try checkFormulas(editing.view)
+
+        // 进入第二个公式再移回标题，两个折叠块都应保留各自的布局位置。
+        let second = (source as NSString).range(of: "MoE").location
+        editing.view.setSelectedRange(NSRange(location: second, length: 0))
+        editing.layoutHost()
+        #expect(editing.view.expandedMath.count == 1)
+        #expect(!editing.view.mathViews[0].isHidden)
+        editing.view.setSelectedRange(NSRange(location: end, length: 0))
+        editing.layoutHost()
+        try checkFormulas(editing.view)
+        #expect(editing.view.string == source)
+        await editing.close()
+    }
+
     @Test func duplicateFormulasKeepDistinctViewsAcrossThemeAndExternalRefresh() async throws {
         let source = "> intro\n>\n> $$x^2$$\n>\n> $$x^2$$\n"
         let fixture = try ReadingTests.Fixture(source)

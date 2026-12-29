@@ -42,7 +42,8 @@ final class DiagramContentStorage: NSTextContentStorage, @preconcurrency NSTextC
         var merged: [NSRange] = []
         merged.reserveCapacity(sorted.count)
         for range in sorted {
-            if let last = merged.last, range.location <= NSMaxRange(last) {
+            // 每个折叠块的首段都是独立的布局锚点。相邻公式没有空行时范围首尾相接，只合并真正重叠的范围。
+            if let last = merged.last, range.location < NSMaxRange(last) {
                 let end = max(NSMaxRange(last), NSMaxRange(range))
                 merged[merged.count - 1] = NSRange(location: last.location, length: end - last.location)
             } else {

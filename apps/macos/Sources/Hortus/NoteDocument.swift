@@ -157,9 +157,10 @@ final class NoteDocument {
                 }
                 guard !Task.isCancelled, let self, !closed, revision == expected, value.0.revision == expected else { return }
                 headings = value.0.headings; outlineRevision = expected
-                if let current = activeHeadingStart, !headings.contains(where: { Int($0.start) == current }) {
-                    activeHeadingStart = headings.first.map { Int($0.start) }
-                } else if activeHeadingStart == nil {
+                // 光标移动时新标题可能尚未解析，按最近一次编辑或滚动的源码位置重新匹配。
+                if let offset = (viewOwner as? NoteText.EditorCoordinator)?.outlineSourceOffset {
+                    updateActiveHeading(for: offset)
+                } else if !headings.contains(where: { Int($0.start) == activeHeadingStart }) {
                     activeHeadingStart = headings.first.map { Int($0.start) }
                 }
                 outlineMilliseconds = value.1; outlineReadyAt = ProcessInfo.processInfo.systemUptime

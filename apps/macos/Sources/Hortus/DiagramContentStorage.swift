@@ -169,7 +169,7 @@ final class DiagramContentStorage: NSTextContentStorage, @preconcurrency NSTextC
               let storage = textStorage, offset >= 0, offset < storage.length else { return }
         let text: NSString = storage.mutableString
         func joins(at end: Int) -> Bool {
-            guard end > 0, end < text.length,
+            guard end > 0, end < text.length, end < (view.typingTailStart ?? Int.max),
                   SourceStyleMask(rawValue: styling.mask(at: end - 1)).containsAny(.proseBreaks)
             else { return false }
             let unit = text.character(at: end - 1)

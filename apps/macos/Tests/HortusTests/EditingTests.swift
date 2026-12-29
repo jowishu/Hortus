@@ -227,11 +227,17 @@ struct EditingTests {
     }
 
     @Test func scrollPastEndKeepsLastLineNearCenterWhileTyping() async throws {
-        let source = (0..<100).map { "正文第\($0)行" }.joined(separator: "\n")
+        // 连续短行会合并为段落，确保最大测试窗口仍有足够的滚动空间。
+        let body = (0..<100).map { "正文第\($0)行，连续输入时大纲跟随光标。" }.joined(separator: "\n")
+        let source = "## 第一节\n\n" + body + "\n\n## 最后一节\n\n正文"
+        let lastHeading = (source as NSString).range(of: "## 最后一节").location
         let fixture = try Fixture(source)
         let view = fixture.view
         view.minimumDocumentHeightForTesting = 0
         try await fixture.ready()
+        for _ in 0..<300 where fixture.document.outlineRevision != fixture.document.revision {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         let clip = fixture.scroll.contentView
         let end = (source as NSString).length
         view.setSelectedRange(NSRange(location: end, length: 0))
@@ -239,6 +245,7 @@ struct EditingTests {
             fixture.window.setContentSize(NSSize(width: 760, height: height))
             fixture.scroll.layoutSubtreeIfNeeded()
             view.layoutSubtreeIfNeeded()
+            #expect(view.maxScrollY > view.minScrollY)
             clip.scroll(to: CGPoint(x: 0, y: view.maxScrollY))
             fixture.scroll.reflectScrolledClipView(clip)
             fixture.layoutHost()
@@ -254,6 +261,8 @@ struct EditingTests {
         view.insertText("新的一行", replacementRange: view.selectedRange())
         try await fixture.ready()
         #expect(abs(clip.bounds.minY - position) <= 2)
+        try await Task.sleep(for: .milliseconds(180))
+        #expect(fixture.document.activeHeadingStart == lastHeading)
         #expect(try await fixture.text() == source + "继续输入\n新的一行")
 
         view.insertText("只剩一行", replacementRange: NSRange(location: 0, length: view.sourceUTF16Length))

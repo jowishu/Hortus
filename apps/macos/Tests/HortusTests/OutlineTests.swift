@@ -13,6 +13,57 @@ struct OutlineTests {
         Issue.record("等待大纲超时")
     }
 
+    @Test func typingKeepsOutlineAtCaretUntilUserScrolls() async throws {
+        let source = "## 上一节\n\n正文\n\n## 当前节\n\n// TODO:\n\n末行"
+        let f = try EditingTests.Fixture(source)
+        try await f.ready()
+        try await ready(f.document)
+        let first = Int(try #require(f.document.headings.first).start)
+        let last = Int(try #require(f.document.headings.last).start)
+        let clip = f.scroll.contentView
+        f.view.setSelectedRange(NSRange(location: source.utf16.count, length: 0))
+        f.layoutHost()
+        #expect(f.document.activeHeadingStart == last)
+
+        // 输入和排版触发的 bounds 通知不能让顶部的上一节覆盖光标所在节。
+        for character in ["a", "b", "c"] {
+            f.view.insertText(character, replacementRange: f.view.selectedRange())
+            f.layoutHost()
+            NotificationCenter.default.post(name: NSView.boundsDidChangeNotification, object: clip)
+            #expect(f.document.activeHeadingStart == last)
+            try await Task.sleep(for: .milliseconds(95))
+            #expect(f.document.activeHeadingStart == last)
+        }
+        try await ready(f.document)
+        #expect(f.document.activeHeadingStart == last)
+
+        // 普通鼠标可能只发送 didLiveScroll，没有手势开始和结束通知。
+        clip.scroll(to: .zero)
+        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: f.scroll)
+        try await Task.sleep(for: .milliseconds(110))
+        #expect(f.document.activeHeadingStart == first)
+
+        // 延迟中的滚动同步不能覆盖随后发生的光标移动。
+        NotificationCenter.default.post(name: NSScrollView.didLiveScrollNotification, object: f.scroll)
+        f.view.setSelectedRange(NSRange(location: last + 4, length: 0))
+        try await Task.sleep(for: .milliseconds(110))
+        #expect(f.document.activeHeadingStart == last)
+        await f.close()
+    }
+
+    @Test func newlyTypedHeadingBecomesActiveWhenOutlineRefreshes() async throws {
+        let f = try EditingTests.Fixture("# Title\n\nBody\n\n")
+        try await f.ready()
+        try await ready(f.document)
+        let end = f.view.string.utf16.count
+        f.view.setSelectedRange(NSRange(location: end, length: 0))
+        f.view.insertText("## New heading", replacementRange: f.view.selectedRange())
+        try await ready(f.document)
+        #expect(f.document.headings.count == 2)
+        #expect(f.document.activeHeadingStart == end)
+        await f.close()
+    }
+
     @Test func unsavedEditsAndExternalReloadUpdateOutline() async throws {
         let fixture = try EditingTests.Fixture("# First😀\n\nBody\n")
         try await fixture.ready(); try await ready(fixture.document)

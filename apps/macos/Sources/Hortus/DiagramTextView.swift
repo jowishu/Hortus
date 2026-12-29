@@ -269,11 +269,13 @@ struct NoteText: NSViewRepresentable {
         private var pendingListRefreshRange: NSRange?
         private var scrollObserver: NSObjectProtocol?
         private var liveScrollObserver: NSObjectProtocol?
+        private var outlineScrollObserver: NSObjectProtocol?
         private var endLiveScrollObserver: NSObjectProtocol?
         private var userLiveScrolling = false
         private var interactionGeneration: UInt64 = 0
         private var pendingEditMayTouchRichSyntax = false
         private var outlineScrollTask: Task<Void, Never>?
+        private(set) var outlineSourceOffset: Int?
         private var formatContextTask: Task<Void, Never>?
         private var formatContextGeneration = 0
         #if DEBUG
@@ -322,6 +324,7 @@ struct NoteText: NSViewRepresentable {
         private var appliedInitialAnchorOnce = false
         private var applyingInitialAnchor = false
         private var layoutSuppressionDepth = 0
+        private var scrollYBeforeStyling: CGFloat?
         private var lastAnchorScrollY: CGFloat?
         private var initialAnchorToken = 0
         var hasPendingInitialAnchor: Bool { pendingInitialAnchor != nil }
@@ -347,7 +350,7 @@ struct NoteText: NSViewRepresentable {
             view?.tableEditor.endSession(commit: true, moveCaretTo: nil, restoreFocus: false)
             view?.finishComposition()
             task?.cancel(); task = nil; generation += 1
-            outlineScrollTask?.cancel(); outlineScrollTask = nil
+            resetOutlineTracking()
             formatContextTask?.cancel(); formatContextTask = nil; formatContextGeneration &+= 1
             document?.formatToolbarState.update(isComposing: false, isEditingTableCell: false)
             pendingListRefreshRange = nil
@@ -358,6 +361,7 @@ struct NoteText: NSViewRepresentable {
             userLiveScrolling = false
             if let scrollObserver { NotificationCenter.default.removeObserver(scrollObserver); self.scrollObserver = nil }
             if let liveScrollObserver { NotificationCenter.default.removeObserver(liveScrollObserver); self.liveScrollObserver = nil }
+            if let outlineScrollObserver { NotificationCenter.default.removeObserver(outlineScrollObserver); self.outlineScrollObserver = nil }
             if let endLiveScrollObserver { NotificationCenter.default.removeObserver(endLiveScrollObserver); self.endLiveScrollObserver = nil }
             styling.reset()
             document?.hasPreparedDiagrams = false
@@ -393,6 +397,7 @@ struct NoteText: NSViewRepresentable {
                 self.input?.document?.onClosing = nil; self.input?.document?.onStateChange = nil
                 self.input?.document?.viewOwner = nil
             }
+            if changed { resetOutlineTracking() }
             self.input = input
             input.document?.viewOwner = self
             guard let view else { return }
@@ -452,7 +457,7 @@ struct NoteText: NSViewRepresentable {
                         scroll.reflectScrolledClipView(scroll.contentView)
                     }
                     view.applySourceHighlight(caret: location)
-                    document.updateActiveHeading(for: location)
+                    updateOutline(at: location)
                 }
                 document.sourceAnchorViewportOffset = nil
                 document.pendingEditingEntryTarget = nil
@@ -582,6 +587,7 @@ struct NoteText: NSViewRepresentable {
         }
         private func reload(_ text: String, preserve: Bool) {
             guard let view else { return }
+            resetOutlineTracking()
             let selection = view.selectedRange()
             let origin = view.enclosingScrollView?.contentView.bounds.origin ?? .zero
             pendingListRefreshRange = nil
@@ -599,6 +605,7 @@ struct NoteText: NSViewRepresentable {
             view.updateProjectionRanges()
             syncPreparedDiagrams()
             if preserve { styling.reset() }
+            view.typingTailStart = nil
             view.string = text; view.sourceUTF16Length = view.textStorage?.length ?? 0
             view.undoManager?.removeAllActions()
             view.setSelectedRange(NSRange(location: preserve ? min(selection.location, view.sourceUTF16Length) : 0,
@@ -669,7 +676,7 @@ struct NoteText: NSViewRepresentable {
             document?.sourceAnchor = computed.range.location
             document?.sourceSelectionLength = 0
             document?.sourceAnchorViewportOffset = nil
-            document?.updateActiveHeading(for: computed.range.location)
+            updateOutline(at: computed.range.location)
             guard view.window != nil else {
                 document?.pendingLineReveal = reveal
                 return
@@ -697,6 +704,12 @@ struct NoteText: NSViewRepresentable {
             if suppress { return true }
             guard let view, view.isEditable, input?.readOnlySource != true else {
                 return false
+            }
+            // 整篇替换前先让 TextKit 丢弃旧的分行布局，否则它可能保留末行原有的滚动高度。
+            if view.typingTailStart != nil, affectedCharRange.location == 0,
+               affectedCharRange.length == view.sourceUTF16Length,
+               let manager = view.textLayoutManager, let content = manager.textContentManager {
+                manager.invalidateLayout(for: content.documentRange)
             }
             if !pendingEditMayTouchRichSyntax, let storage = view.textStorage {
                 if let replacementString, Self.containsRichBlockSyntax(replacementString) {
@@ -798,8 +811,21 @@ struct NoteText: NSViewRepresentable {
         }
         func willApplyStyles() {
             beginLayoutScrollSuppression()
+            if let view, view.isLivePreviewDocument, !userLiveScrolling, pendingInitialAnchor == nil,
+               let y = view.enclosingScrollView?.contentView.bounds.minY, y >= view.minScrollY, y <= view.maxScrollY {
+                scrollYBeforeStyling = y
+            }
         }
         func didApplyStyles(markInitialReady: Bool = true) {
+            // 文末软换行合并时，TextKit 有时把视口推到可滚动范围之外。
+            // 仅在同步排版产生越界且原位置仍有效时恢复，保留用户主动滚动。
+            let previousY = scrollYBeforeStyling
+            scrollYBeforeStyling = nil
+            if let previousY, let view, !userLiveScrolling, let scroll = view.enclosingScrollView,
+               previousY <= view.maxScrollY, scroll.contentView.bounds.minY > view.maxScrollY + 0.5 {
+                scroll.contentView.scroll(to: CGPoint(x: scroll.contentView.bounds.minX, y: previousY))
+                scroll.reflectScrolledClipView(scroll.contentView)
+            }
             endLayoutScrollSuppression()
             if markInitialReady {
                 markInitialStylesReady()
@@ -978,7 +1004,7 @@ struct NoteText: NSViewRepresentable {
                             }
                         }
                         view.applySourceHighlight(caret: location)
-                        document?.updateActiveHeading(for: location)
+                        updateOutline(at: location)
                         scheduleFormatContextRefresh(immediate: true)
                         appliedInitialAnchorOnce = true
                         #if DEBUG
@@ -1000,7 +1026,7 @@ struct NoteText: NSViewRepresentable {
                     viewportOffset: anchor.viewportOffset
                 )
                 view.applySourceHighlight(caret: location)
-                document?.updateActiveHeading(for: location)
+                updateOutline(at: location)
                 scheduleFormatContextRefresh(immediate: true)
                 appliedInitialAnchorOnce = true
                 #if DEBUG
@@ -1016,7 +1042,7 @@ struct NoteText: NSViewRepresentable {
                     viewportOffset: anchor.viewportOffset
                 )
                 view.applySourceHighlight(caret: location)
-                document?.updateActiveHeading(for: location)
+                updateOutline(at: location)
             } else if let offset = anchor.viewportOffset {
                 view.restoreViewportAnchor(location: location, offset: offset)
                 view.applySourceHighlight(caret: view.selectedRange().location)
@@ -1153,6 +1179,7 @@ struct NoteText: NSViewRepresentable {
                 || view.undoManager?.isRedoing == true {
                 pendingEditMayTouchRichSyntax = true
             }
+            view.trackTypingTail(in: storage.mutableString, original: original, edited: editedRange, replacement: replacement)
             document?.edited(range: original, replacement: replacement)
             view.sourceUTF16Length = storage.length
             styling.shift(for: original, delta: delta)
@@ -1250,7 +1277,7 @@ struct NoteText: NSViewRepresentable {
             if let view { view.linkCompletion.update(view: view, handle: input?.knowledgeHandle, edited: false) }
             selectionChanged()
         }
-        private func selectionChanged() {
+        private func selectionChanged(updateHeading: Bool = true) {
             guard let view, !view.compositionActive else { return }
             view.updateMediaProjection()
             suppressSelection = true
@@ -1269,8 +1296,8 @@ struct NoteText: NSViewRepresentable {
                 suppressSelection = true; view.expanded = expanded; view.install(view.blocks); suppressSelection = false
             }
             view.applySourceHighlight(caret: selections.first?.location ?? NSNotFound)
-            if let caret = selections.first?.location, caret != NSNotFound {
-                document?.updateActiveHeading(for: caret)
+            if updateHeading, let caret = selections.first?.location, caret != NSNotFound {
+                updateOutline(at: caret)
             }
             scheduleFormatContextRefresh(immediate: false)
         }
@@ -1492,6 +1519,15 @@ struct NoteText: NSViewRepresentable {
                     }
                 }
             }
+            // 输入、排版与视口补偿都会触发 boundsDidChange。仅用户实际滚动时
+            // 才按视口顶部更新大纲，普通鼠标也能发送 didLiveScroll。
+            if outlineScrollObserver == nil {
+                outlineScrollObserver = NotificationCenter.default.addObserver(
+                    forName: NSScrollView.didLiveScrollNotification, object: scroll, queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.scheduleActiveHeadingSync() }
+                }
+            }
             if endLiveScrollObserver == nil {
                 endLiveScrollObserver = NotificationCenter.default.addObserver(
                     forName: NSScrollView.didEndLiveScrollNotification, object: scroll, queue: .main
@@ -1512,8 +1548,23 @@ struct NoteText: NSViewRepresentable {
             if let view, !view.isReading, view.tableEditor.isActive {
                 view.tableEditor.repositionActionBar()
             }
-            scheduleActiveHeadingSync()
         }
+
+        private func resetOutlineTracking() {
+            outlineScrollTask?.cancel()
+            outlineScrollTask = nil
+            outlineSourceOffset = nil
+        }
+
+        private func updateOutline(at offset: Int) {
+            guard let document, document.viewOwner === self else { return }
+            // 较新的光标移动或定位请求优先于尚未执行的滚动同步。
+            outlineScrollTask?.cancel()
+            outlineScrollTask = nil
+            outlineSourceOffset = offset
+            document.updateActiveHeading(for: offset)
+        }
+
         private func scheduleActiveHeadingSync() {
             guard outlineScrollTask == nil else { return }
             outlineScrollTask = Task { @MainActor [weak self] in
@@ -1524,13 +1575,13 @@ struct NoteText: NSViewRepresentable {
             }
         }
         func syncActiveHeading() {
-            guard let view, let document else { return }
+            guard let view, !view.isReading, !loading, !view.compositionActive else { return }
             let visible = view.effectiveVisibleRect
             let x = view.textContainerInset.width + 1
             let y = max(visible.minY + 18, view.textContainerInset.height + 1)
             let position = view.characterIndexForInsertion(at: CGPoint(x: x, y: y))
             if position != NSNotFound, position >= 0, position <= view.sourceUTF16Length {
-                document.updateActiveHeading(for: position)
+                updateOutline(at: position)
             }
         }
         func mediaSelectionChanged() { selectionChanged() }
@@ -1808,7 +1859,8 @@ struct NoteText: NSViewRepresentable {
                             refresh: { [weak self] in self?.schedule(force: true) })
                         installEditingEmbeds(in: view)
                         // 初次打开保持图投影；用户后续移动选择才展开。
-                        if debounce { selectionChanged() }
+                        // 异步安装媒体只刷新选区投影，不覆盖用户在等待期间滚动到的小节。
+                        if debounce { selectionChanged(updateHeading: false) }
                         let mediaSizesUnchanged = view.mediaViews.count == mediaCountBefore
                             && zip(mediaSizesBefore, view.mediaViews.map(\.preferredSize)).allSatisfy { old, new in
                                 abs(old.width - new.width) <= 0.5 && abs(old.height - new.height) <= 0.5
@@ -3619,6 +3671,21 @@ final class DiagramTextView: NSTextView {
     private var installedExpanded: Set<UInt32> = []
     var installedExpandedSnapshot: Set<UInt32> { installedExpanded }
     private(set) var activeEditingLineRanges: [NSRange] = []
+    // 末行从空变为非空时，解析器会把前面的换行标成软换行。
+    // 在离开连续追加的几行之前保留它们的物理行边界，避免每次输入首字都向上跳。
+    fileprivate(set) var typingTailStart: Int?
+
+    fileprivate func trackTypingTail(in text: NSString, original: NSRange, edited: NSRange, replacement: String) {
+        if let start = typingTailStart, original.location < start {
+            typingTailStart = nil
+        }
+        guard isLivePreviewDocument, typingTailStart == nil, original.length == 0,
+              edited.location > 0, edited.length > 0, NSMaxRange(edited) == text.length,
+              !replacement.contains(where: \.isNewline) else { return }
+        let previous = text.character(at: edited.location - 1)
+        if previous == 10 || previous == 13 { typingTailStart = edited.location }
+    }
+
     private(set) var livePreviewInvalidationCount = 0
     private(set) var livePreviewInvalidatedCharacters = 0
     private(set) var lastLivePreviewInvalidatedRanges: [NSRange] = []
@@ -3732,6 +3799,7 @@ final class DiagramTextView: NSTextView {
             let savedSelection = selectedRange()
             let savedOffset = viewportOffsetForCharacter(at: savedSelection.location)
             let visibleAnchor = savedOffset == nil ? visibleViewportAnchor() : nil
+            typingTailStart = nil
             sourceMode = true
             sourceStyling?.setSourceMode(true)
             syncSourceModeTypographyAttributes()
@@ -3924,6 +3992,7 @@ final class DiagramTextView: NSTextView {
         if invalidate && compositionActive { return }
         guard isLivePreviewDocument, let storage = textStorage, storage.length > 0 else {
             activeEditingLineRanges = []
+            typingTailStart = nil
             return
         }
         let next = LivePreviewProjection.activeLineRanges(
@@ -3932,11 +4001,16 @@ final class DiagramTextView: NSTextView {
             markedRange: compositionActive ? markedRange() : NSRange(location: NSNotFound, length: 0)
         )
         guard next != activeEditingLineRanges else { return }
-        let diff = LivePreviewProjection.symmetricDifference(
+        var diff = LivePreviewProjection.symmetricDifference(
             old: activeEditingLineRanges,
             new: next,
             limit: storage.length
         )
+        if let start = typingTailStart, (next.first?.location ?? 0) < start {
+            typingTailStart = nil
+            // 连续回车可能保留了多行。重新排版时也要覆盖第一处软换行。
+            diff.append(NSRange(location: start - 1, length: storage.length - start + 1))
+        }
         activeEditingLineRanges = next
         guard invalidate, !diff.isEmpty, let diagramStorage else { return }
         let start = ProcessInfo.processInfo.systemUptime

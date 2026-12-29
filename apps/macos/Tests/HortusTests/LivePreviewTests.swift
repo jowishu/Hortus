@@ -136,6 +136,77 @@ struct LivePreviewTests {
         await f.close()
     }
 
+    @Test func proseTypingOnSuccessiveFinalLinesKeepsCaretBelowPreviousText() async throws {
+        var expected = "## 标题\n\n// TODO:\n\nhh"
+        let f = try EditingTests.Fixture(expected)
+        try await ready(f)
+        f.view.setSelectedRange(NSRange(location: expected.utf16.count, length: 0))
+        func y(_ offset: Int) -> CGFloat {
+            f.view.firstRect(forCharacterRange: NSRange(location: offset, length: 0), actualRange: nil).minY
+        }
+        let first = expected.utf16.count - 1
+        for word in ["hh", "继续"] {
+            let previous = expected.utf16.count - 1
+            f.view.insertNewline(nil)
+            try await ready(f)
+            let start = expected.utf16.count + 1
+            #expect(y(start) < y(previous))
+            if word == "继续" {
+                f.view.setMarkedText("jixu", selectedRange: NSRange(location: 4, length: 0),
+                                     replacementRange: NSRange(location: NSNotFound, length: 0))
+                #expect(f.view.hasMarkedText())
+            }
+            f.view.insertText(word, replacementRange: NSRange(location: NSNotFound, length: 0))
+            try await ready(f)
+            expected += "\n" + word
+            #expect(f.view.selectedRange() == NSRange(location: expected.utf16.count, length: 0))
+            #expect(y(expected.utf16.count) < y(previous))
+            #expect(y(start) < y(previous))
+            if previous != first { #expect(y(previous) < y(first)) }
+            #expect(f.view.string == expected)
+        }
+        #expect(try await f.text() == expected)
+        f.view.setSelectedRange(NSRange(location: 0, length: 0))
+        try await ready(f)
+        #expect(abs(y(first) - y(expected.utf16.count - 1)) < 1)
+        await f.close()
+    }
+
+    @Test func proseTypingOnExistingEmptyLastLinePreservesIMEAndUndo() async throws {
+        let source = "正文\n"
+        let f = try EditingTests.Fixture(source)
+        try await ready(f)
+        let end = NSRange(location: source.utf16.count, length: 0)
+        let implicit = NSRange(location: NSNotFound, length: 0)
+        f.view.setSelectedRange(end)
+        f.view.setMarkedText("zi", selectedRange: NSRange(location: 2, length: 0), replacementRange: implicit)
+        #expect(f.view.hasMarkedText())
+        f.view.insertText("字", replacementRange: implicit)
+        f.view.breakUndoCoalescing()
+        try await ready(f)
+        let first = NSRange(location: 0, length: 1)
+        func y(_ range: NSRange) -> CGFloat {
+            f.view.firstRect(forCharacterRange: range, actualRange: nil).minY
+        }
+        #expect(y(f.view.selectedRange()) < y(first))
+        #expect(try await f.text() == source + "字")
+        f.view.undoManager?.undo()
+        try await ready(f)
+        #expect(f.view.string == source)
+        #expect(f.view.selectedRange() == end)
+        f.view.insertText("末行", replacementRange: implicit)
+        try await ready(f)
+        #expect(y(end) < y(first))
+        f.view.setSourceMode(true)
+        try await ready(f)
+        #expect(y(end) < y(first))
+        f.view.setSourceMode(false)
+        try await ready(f)
+        #expect(abs(y(end) - y(first)) < 1)
+        #expect(try await f.text() == source + "末行")
+        await f.close()
+    }
+
     @Test func proseReflowsAfterSplittingAndJoiningDuringEditing() async throws {
         let f = try EditingTests.Fixture("开头，\n继续\n\n下一段")
         try await ready(f)

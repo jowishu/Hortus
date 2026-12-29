@@ -1627,8 +1627,13 @@ extension DiagramTextView {
                     media.onEdit = { [weak self, weak media] in
                         guard let self, let media, !compositionActive,
                               let index = mediaViews.firstIndex(where: { $0 === media }) else { return }
+                        // 切换选区会收起当前图片，也可能让前一张图重新展开。先记住图片
+                        // 在窗口中的位置，再按重排后的源码行定位；长图顶部可能已滚出视口。
+                        let location = mediaBlocks[index].range.location
+                        let offset = viewportOffsetForRect(media.frame).map { max(0, $0) }
+                        editingCoordinator?.userDidInteract()
                         window?.makeFirstResponder(self)
-                        setSelectedRange(NSRange(location: mediaBlocks[index].range.location, length: 0))
+                        revealCharacter(at: location, viewportOffset: offset)
                         editingCoordinator?.mediaSelectionChanged()
                     }
                 }

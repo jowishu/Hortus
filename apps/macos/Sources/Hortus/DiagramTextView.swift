@@ -605,7 +605,7 @@ struct NoteText: NSViewRepresentable {
             view.updateProjectionRanges()
             syncPreparedDiagrams()
             if preserve { styling.reset() }
-            view.typingTailStart = nil
+            view.typedLineBreaks.removeAll()
             view.string = text; view.sourceUTF16Length = view.textStorage?.length ?? 0
             view.undoManager?.removeAllActions()
             view.setSelectedRange(NSRange(location: preserve ? min(selection.location, view.sourceUTF16Length) : 0,
@@ -706,7 +706,7 @@ struct NoteText: NSViewRepresentable {
                 return false
             }
             // 整篇替换前先让 TextKit 丢弃旧的分行布局，否则它可能保留末行原有的滚动高度。
-            if view.typingTailStart != nil, affectedCharRange.location == 0,
+            if !view.typedLineBreaks.isEmpty, affectedCharRange.location == 0,
                affectedCharRange.length == view.sourceUTF16Length,
                let manager = view.textLayoutManager, let content = manager.textContentManager {
                 manager.invalidateLayout(for: content.documentRange)
@@ -1179,7 +1179,7 @@ struct NoteText: NSViewRepresentable {
                 || view.undoManager?.isRedoing == true {
                 pendingEditMayTouchRichSyntax = true
             }
-            view.trackTypingTail(in: storage.mutableString, original: original, edited: editedRange, replacement: replacement)
+            view.trackTypedLineBreaks(in: storage.mutableString, original: original, edited: editedRange, replacement: replacement)
             document?.edited(range: original, replacement: replacement)
             view.sourceUTF16Length = storage.length
             styling.shift(for: original, delta: delta)
@@ -1277,8 +1277,25 @@ struct NoteText: NSViewRepresentable {
             if let view { view.linkCompletion.update(view: view, handle: input?.knowledgeHandle, edited: false) }
             selectionChanged()
         }
+        // 离开图片源码时，先记录新光标所在正文行的位置。上方图片恢复预览后，
+        // 该行可能被推到几屏之外。图片之间的切换由图片点击逻辑自行定位。
+        private func caretAnchorForImageExit(in view: DiagramTextView) -> (location: Int, offset: CGFloat)? {
+            guard view.mediaProjection.count < view.mediaBlocks.count, view.isLivePreviewDocument,
+                  !loading, !userLiveScrolling, !isSuppressingLayoutScroll, pendingInitialAnchor == nil,
+                  !view.tableEditor.isActive, view.selectedRanges.count == 1 else { return nil }
+            let caret = view.selectedRange()
+            guard caret.length == 0, caret.location != NSNotFound,
+                  !view.mediaBlocks.contains(where: { NSLocationInRange(caret.location, $0.range) }) else { return nil }
+            let projected = Set(view.mediaProjection)
+            guard view.mediaBlocks.contains(where: {
+                $0.prepared.block.columns.isEmpty && NSMaxRange($0.range) <= caret.location && !projected.contains($0.range)
+            }), let offset = view.viewportOffsetForCharacter(at: caret.location) else { return nil }
+            return (caret.location, offset)
+        }
+
         private func selectionChanged(updateHeading: Bool = true) {
             guard let view, !view.compositionActive else { return }
+            let imageExitAnchor = caretAnchorForImageExit(in: view)
             view.updateMediaProjection()
             suppressSelection = true
             view.updateEditingMathProjection()
@@ -1295,6 +1312,7 @@ struct NoteText: NSViewRepresentable {
             if expanded != view.expanded {
                 suppressSelection = true; view.expanded = expanded; view.install(view.blocks); suppressSelection = false
             }
+            if let imageExitAnchor { restoreMediaLayoutAnchor(imageExitAnchor) }
             view.applySourceHighlight(caret: selections.first?.location ?? NSNotFound)
             if updateHeading, let caret = selections.first?.location, caret != NSNotFound {
                 updateOutline(at: caret)
@@ -1789,7 +1807,6 @@ struct NoteText: NSViewRepresentable {
                         + view.collapsedTypography.flatMap(\.hidden)
                     let blocksBefore = view.blocks
                     let mediaBefore = view.mediaBlocks
-                    let mathBefore = view.editingMathBlocks
                     let mediaCountBefore = view.mediaViews.count
                     let mediaSizesBefore = view.mediaViews.map(\.preferredSize)
                     let projectionBefore = view.diagramStorage?.diagrams
@@ -1813,23 +1830,21 @@ struct NoteText: NSViewRepresentable {
                                 || abs(old.prepared.imageSize.height - new.prepared.imageSize.height) > 0.5
                                 || old.prepared.math.count != new.prepared.math.count
                         }
-                    let mathGeometryChangedBefore: Bool = {
-                        guard preparedEditingMath.count == mathBefore.count else { return true }
-                        for (old, new) in zip(mathBefore, preparedEditingMath) {
-                            let newRange = NSRange(location: Int(new.block.sourceStart), length: Int(new.block.sourceLength))
-                            let oldHeight = Double(old.item.prepared.math?.size.height ?? 0)
-                            let oldEffective = old.item.prepared.math != nil ? oldHeight : old.item.prepared.fallbackHeight
-                            let newHeight = Double(new.math?.size.height ?? 0)
-                            let newEffective = new.math != nil ? newHeight : new.fallbackHeight
-                            if old.item.prepared.block.blockId != new.block.blockId
-                                || old.item.range != newRange
-                                || abs(oldEffective - newEffective) > 0.5
-                                || old.item.prepared.reason != new.reason {
-                                return true
-                            }
+                    // 新结果同时包含行内和独立公式。用编辑后已经平移的范围比较，
+                    // 以免普通输入或公式前的插字误触发整篇重排及视口补偿。
+                    var mathBefore = view.inlineMath.mapValues(\.item)
+                    for block in view.editingMathBlocks { mathBefore[block.range.location] = block.item }
+                    let mathGeometryChangedBefore = mathBefore.count != preparedEditingMath.count
+                        || blockMathRanges != view.editingMathBlocks.map(\.paragraphRange)
+                        || preparedEditingMath.contains { new in
+                            guard let item = mathBefore[Int(new.block.sourceStart)] else { return true }
+                            let old = item.prepared
+                            return old.block.blockId != new.block.blockId
+                                || item.range.length != Int(new.block.sourceLength)
+                                || old.math?.size != new.math?.size
+                                || (old.math == nil && abs(old.fallbackHeight - new.fallbackHeight) > 0.5)
+                                || old.reason != new.reason
                         }
-                        return false
-                    }()
                     let predictedGeometryChanged = diagramGeometryChangedBefore || mediaGeometryChangedBefore || mathGeometryChangedBefore
                     let canCompensateViewport = pendingInitialAnchor == nil
                         && !userLiveScrolling
@@ -3448,8 +3463,9 @@ final class DiagramTextView: NSTextView {
         let clip = scroll.contentView
         for _ in 0..<3 {
             layoutSubtreeIfNeeded()
+            // 空行的排版宽度可为零，垂直定位只需要有效行高。
             guard let target = characterLineRect(at: location, ensureLayout: true),
-                  !target.isEmpty else { break }
+                  target.height > 0 else { break }
             let desiredY = min(maxScrollY, max(minScrollY, target.minY - offset - scrollTopInset))
             if abs(desiredY - clip.bounds.origin.y) <= 0.25 { break }
             clip.scroll(to: CGPoint(x: clip.bounds.origin.x, y: desiredY))
@@ -3715,19 +3731,26 @@ final class DiagramTextView: NSTextView {
     private var installedExpanded: Set<UInt32> = []
     var installedExpandedSnapshot: Set<UInt32> { installedExpanded }
     private(set) var activeEditingLineRanges: [NSRange] = []
-    // 末行从空变为非空时，解析器会把前面的换行标成软换行。
-    // 在离开连续追加的几行之前保留它们的物理行边界，避免每次输入首字都向上跳。
-    fileprivate(set) var typingTailStart: Int?
+    // 记录当前实时预览会话中文末手动输入的换行符位置（UTF-16），与选区和可见范围无关。
+    // 只影响显示，保留原文中已有软换行的合段规则。
+    fileprivate(set) var typedLineBreaks = IndexSet()
 
-    fileprivate func trackTypingTail(in text: NSString, original: NSRange, edited: NSRange, replacement: String) {
-        if let start = typingTailStart, original.location < start {
-            typingTailStart = nil
+    fileprivate func trackTypedLineBreaks(in text: NSString, original: NSRange, edited: NSRange, replacement: String) {
+        guard isLivePreviewDocument else { return }
+        if let last = typedLineBreaks.last, original.location <= last {
+            let end = NSMaxRange(original)
+            typedLineBreaks.remove(integersIn: original.location..<end)
+            let delta = edited.length - original.length
+            if delta != 0 { typedLineBreaks.shift(startingAt: end, by: delta) }
         }
-        guard isLivePreviewDocument, typingTailStart == nil, original.length == 0,
-              edited.location > 0, edited.length > 0, NSMaxRange(edited) == text.length,
-              !replacement.contains(where: \.isNewline) else { return }
-        let previous = text.character(at: edited.location - 1)
-        if previous == 10 || previous == 13 { typingTailStart = edited.location }
+        guard original.length == 0, edited.length > 0, NSMaxRange(edited) == text.length else { return }
+        if replacement == "\n" || replacement == "\r" || replacement == "\r\n" {
+            typedLineBreaks.insert(text.length - 1)
+        } else if edited.location > 0, !replacement.contains(where: \.isNewline) {
+            // 打开时文档可能已经以空行结尾，首字输入后才会出现可合并的软换行。
+            let previous = text.character(at: edited.location - 1)
+            if previous == 10 || previous == 13 { typedLineBreaks.insert(edited.location - 1) }
+        }
     }
 
     private(set) var livePreviewInvalidationCount = 0
@@ -3843,7 +3866,7 @@ final class DiagramTextView: NSTextView {
             let savedSelection = selectedRange()
             let savedOffset = viewportOffsetForCharacter(at: savedSelection.location)
             let visibleAnchor = savedOffset == nil ? visibleViewportAnchor() : nil
-            typingTailStart = nil
+            typedLineBreaks.removeAll()
             sourceMode = true
             sourceStyling?.setSourceMode(true)
             syncSourceModeTypographyAttributes()
@@ -4036,7 +4059,7 @@ final class DiagramTextView: NSTextView {
         if invalidate && compositionActive { return }
         guard isLivePreviewDocument, let storage = textStorage, storage.length > 0 else {
             activeEditingLineRanges = []
-            typingTailStart = nil
+            typedLineBreaks.removeAll()
             return
         }
         let next = LivePreviewProjection.activeLineRanges(
@@ -4045,16 +4068,11 @@ final class DiagramTextView: NSTextView {
             markedRange: compositionActive ? markedRange() : NSRange(location: NSNotFound, length: 0)
         )
         guard next != activeEditingLineRanges else { return }
-        var diff = LivePreviewProjection.symmetricDifference(
+        let diff = LivePreviewProjection.symmetricDifference(
             old: activeEditingLineRanges,
             new: next,
             limit: storage.length
         )
-        if let start = typingTailStart, (next.first?.location ?? 0) < start {
-            typingTailStart = nil
-            // 连续回车可能保留了多行。重新排版时也要覆盖第一处软换行。
-            diff.append(NSRange(location: start - 1, length: storage.length - start + 1))
-        }
         activeEditingLineRanges = next
         guard invalidate, !diff.isEmpty, let diagramStorage else { return }
         let start = ProcessInfo.processInfo.systemUptime

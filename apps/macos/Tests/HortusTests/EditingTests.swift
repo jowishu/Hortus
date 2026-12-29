@@ -226,6 +226,67 @@ struct EditingTests {
         }
     }
 
+    @Test func continuousTypingAtEndOfRichNoteKeepsViewportStable() async throws {
+        let section = "## 小节\n\n$a+b$ 公式\n\n$$\nx=y\n$$\n\n"
+            + String(repeating: "正文 **示例**\n连续文字\n\n- 甲\n- 乙\n\n", count: 4)
+        let code = "~~~python\n" + String(repeating: "a = 1\n", count: 18) + "~~~\n\n"
+        let source = String(repeating: section + code + "![说明](figure.png)\n\n", count: 6)
+            + section + String(repeating: "长正文内容中间一段\n\n", count: 24) + "## 末尾\n\n正文\n"
+        let fixture = try Fixture(source)
+        let view = fixture.view
+        view.minimumDocumentHeightForTesting = 0
+        try MediaTests.writeImage(fixture.vault.appendingPathComponent("figure.png"), width: 960, height: 850)
+        fixture.window.setContentSize(NSSize(width: 1350, height: 1090))
+        // 只排可见区域。fixture.ready() 会提前排完整篇，掩盖离屏图文重新测量造成的滚动。
+        func waitForPreview() async throws {
+            for _ in 0..<500 {
+                if view.isEditable && !view.diagramPending && !fixture.coordinator.styling.pending { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            Issue.record("编辑预览未就绪")
+        }
+        try await waitForPreview()
+        #expect(!view.inlineMath.isEmpty && !view.editingMathBlocks.isEmpty && !view.mediaViews.isEmpty)
+        let clip = fixture.scroll.contentView
+        view.setSelectedRange(NSRange(location: view.sourceUTF16Length, length: 0))
+        for step in 1...12 {
+            clip.scroll(to: CGPoint(x: 0, y: view.maxScrollY * CGFloat(step) / 12))
+            fixture.scroll.reflectScrolledClipView(clip)
+            try await Task.sleep(for: .milliseconds(60))
+        }
+        let implicit = NSRange(location: NSNotFound, length: 0)
+        view.insertText("开始", replacementRange: implicit)
+        try await waitForPreview()
+        let startY = clip.bounds.minY
+        let first = try #require(view.characterLineRect(at: view.sourceUTF16Length - 1))
+        #expect(view.effectiveVisibleRect.contains(first))
+        // 同时检查中间帧。下一次输入会把跳走的视口拉回来，只检查最终位置会漏报。
+        let observer = NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification, object: clip, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated { #expect(abs(clip.bounds.minY - startY) <= 2) }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+        let expected = source + "开始" + String(repeating: "\n中文输入", count: 6)
+        for _ in 0..<6 {
+            view.insertNewline(nil)
+            try await waitForPreview()
+            for input in ["z", "zh", "zhong"] {
+                view.setMarkedText(input, selectedRange: NSRange(location: input.utf16.count, length: 0),
+                                   replacementRange: implicit)
+                #expect(view.hasMarkedText())
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            view.insertText("中文输入", replacementRange: implicit)
+            try await waitForPreview()
+            let line = try #require(view.characterLineRect(at: view.sourceUTF16Length - 1))
+            #expect(view.effectiveVisibleRect.contains(line))
+        }
+        #expect(view.selectedRange() == NSRange(location: expected.utf16.count, length: 0))
+        #expect(try await fixture.text() == expected)
+        await fixture.close()
+    }
+
     @Test func scrollPastEndRequiresManualScrollingToShowBlankSpace() async throws {
         let original = ReadingColumnLayout.writing
         defer { ReadingColumnLayout.writing = original }

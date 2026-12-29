@@ -135,6 +135,98 @@ struct MediaTests {
         #expect(abs(left - right) <= 6)
     }
 
+    @Test(arguments: [false, true])
+    func clickingImageRevealsItsSourceAfterLayoutChanges(inline: Bool) async throws {
+        let paragraphs = String(repeating: "正文段落\n\n", count: 55)
+        let target = "![长图](tall.png)"
+        let lineText = inline ? "前文 \(target) 后文" : target
+        let source = paragraphs + "![前图](tall.png)\n\n" + paragraphs + lineText + "\n\n目标段落\n\n" + paragraphs
+        let f = try EditingTests.Fixture(source)
+        let view = f.view
+        view.minimumDocumentHeightForTesting = 0
+        try Self.writeImage(f.vault.appendingPathComponent("tall.png"), width: 480, height: 1600)
+        try await f.ready()
+        try #require(view.mediaBlocks.count == 2)
+        let clip = f.scroll.contentView
+        let location = (source as NSString).range(of: target).location
+        for expandPrevious in [false, true] {
+            // 首次点击时图顶已滚出视口。再次点击时，前一张图从源码恢复为大图。
+            let oldLocation = expandPrevious ? view.mediaBlocks[0].range.location : 0
+            view.setSelectedRange(NSRange(location: oldLocation, length: 0))
+            f.coordinator.mediaSelectionChanged()
+            f.layoutHost()
+            let frame = try #require(view.characterLineRect(at: location, ensureLayout: true))
+            let offset: CGFloat = expandPrevious ? 128 : -740
+            clip.scroll(to: CGPoint(x: 0, y: frame.minY - offset - view.scrollTopInset))
+            f.scroll.reflectScrolledClipView(clip)
+            f.layoutHost()
+            let image = view.mediaViews[1]
+            let imageTop = image.frame.minY - view.effectiveVisibleRect.minY
+            let visible = image.frame.intersection(view.effectiveVisibleRect)
+            try #require(!image.isHidden && !visible.isEmpty)
+            let point = view.convert(CGPoint(x: visible.midX, y: visible.midY), to: nil)
+            let click = try #require(NSEvent.mouseEvent(
+                with: .leftMouseDown, location: point, modifierFlags: [], timestamp: 0,
+                windowNumber: f.window.windowNumber, context: nil, eventNumber: 1, clickCount: 1, pressure: 1
+            ))
+            image.mouseDown(with: click)
+            let caret = view.firstRect(forCharacterRange: view.selectedRange(), actualRange: nil)
+            let localCaret = view.convert(f.window.convertFromScreen(caret), from: nil)
+            #expect(caret.height > 0 && view.effectiveVisibleRect.contains(localCaret))
+            try await f.ready()
+            #expect(f.window.firstResponder === view)
+            #expect(view.selectedRange() == NSRange(location: location, length: 0))
+            #expect(!view.mediaProjection.contains(view.mediaBlocks[1].range))
+            let line = try #require(view.characterLineRect(at: location))
+            #expect(view.effectiveVisibleRect.contains(line))
+            if expandPrevious { #expect(abs(line.minY - view.effectiveVisibleRect.minY - imageTop) < 3) }
+
+            // 在图片源码下方命中正文，再用原生选区通知恢复图片。图片高度超过整个视口。
+            let targetChar = (source as NSString).range(of: "标")
+            let rect = view.firstRect(forCharacterRange: targetChar, actualRange: nil)
+            try #require(!rect.isEmpty)
+            let windowPoint = f.window.convertPoint(fromScreen: CGPoint(x: rect.minX + 1, y: rect.midY))
+            let hit = view.characterIndexForInsertion(at: view.convert(windowPoint, from: nil))
+            try #require(hit == targetChar.location || hit == targetChar.location + 1)
+            let caretRange = NSRange(location: hit, length: 0)
+            view.setSelectedRange(caretRange)
+            try await f.ready()
+            #expect(view.mediaProjection.contains(view.mediaBlocks[1].range))
+            #expect(view.selectedRange() == caretRange)
+            let restored = view.firstRect(forCharacterRange: caretRange, actualRange: nil)
+            #expect(restored.height > 0 && abs(restored.midY - rect.midY) < 3)
+            let bodyLine = try #require(view.characterLineRect(at: hit))
+            #expect(view.effectiveVisibleRect.contains(bodyLine))
+            #expect(view.string == source)
+        }
+        await f.close()
+    }
+
+    @Test func movingFromImageSourceToBlankLineKeepsCaretVisible() async throws {
+        let paragraphs = String(repeating: "正文段落\n\n", count: 32)
+        let source = paragraphs + "![长图](tall.png)\n\n下一段\n\n" + paragraphs
+        let f = try EditingTests.Fixture(source)
+        let view = f.view
+        view.minimumDocumentHeightForTesting = 0
+        try Self.writeImage(f.vault.appendingPathComponent("tall.png"), width: 480, height: 1600)
+        try await f.ready()
+        let image = try #require(view.mediaBlocks.first?.range)
+        view.revealCharacter(at: image.location, viewportOffset: 120)
+        try await f.ready()
+        let blank = NSRange(location: NSMaxRange(image) + 1, length: 0)
+        let before = view.firstRect(forCharacterRange: blank, actualRange: nil)
+        try #require(before.height > 0)
+        view.moveDown(nil)
+        try await f.ready()
+        #expect(view.selectedRange() == blank)
+        #expect(view.mediaProjection.contains(image))
+        let after = view.firstRect(forCharacterRange: blank, actualRange: nil)
+        #expect(after.height > 0)
+        #expect(abs(after.midY - before.midY) < 3)
+        #expect(try await f.text() == source)
+        await f.close()
+    }
+
     @Test func editingImageCaptionWrapsAndClearsWithoutChangingImageOrSource() async throws {
         let source = "前文\n\n![示例图](a.png)\n\n![](a.png)\n\n末尾\n"
         let f = try EditingTests.Fixture(source)

@@ -168,7 +168,60 @@ struct LivePreviewTests {
         #expect(try await f.text() == expected)
         f.view.setSelectedRange(NSRange(location: 0, length: 0))
         try await ready(f)
-        #expect(abs(y(first) - y(expected.utf16.count - 1)) < 1)
+        #expect(y(expected.utf16.count - 1) < y(first))
+        await f.close()
+    }
+
+    @Test func proseTypingAtEndKeepsLinesAfterScrollingAndEditingEarlierText() async throws {
+        let source = "## 标题\n\n" + String(repeating: "中间段落\n\n", count: 55) + "原有\n正文\n\n// TODO:\n\n"
+        let f = try EditingTests.Fixture(source)
+        let view = f.view
+        view.minimumDocumentHeightForTesting = 0
+        try await ready(f)
+        let clip = f.scroll.contentView
+        func scroll(to y: CGFloat) {
+            clip.scroll(to: CGPoint(x: 0, y: y))
+            f.scroll.reflectScrolledClipView(clip)
+            f.layoutHost()
+        }
+        let lines = ["第一行", "第二行", "第三行", "第四行", "第五行"]
+        func checkLines() throws {
+            let text = view.string as NSString
+            func y(_ word: String) throws -> CGFloat {
+                let range = text.range(of: word)
+                try #require(range.location != NSNotFound)
+                return try #require(view.characterLineRect(at: range.location)).minY
+            }
+            // 原有软换行照常合段，刚用回车分开的行则应各占一行。
+            #expect(try abs(y("原有") - y("正文")) < 1)
+            for (a, b) in zip(lines, lines.dropFirst()) {
+                #expect(try y(a) < y(b))
+            }
+        }
+        scroll(to: view.maxScrollY)
+        view.setSelectedRange(NSRange(location: source.utf16.count, length: 0))
+        for (index, line) in lines.enumerated() {
+            if index > 0 { view.insertNewline(nil) }
+            view.insertText(line, replacementRange: view.selectedRange())
+        }
+        try await ready(f)
+        try checkLines()
+        scroll(to: view.minScrollY)
+        view.setSelectedRange(NSRange(location: 3, length: 0))
+        try await ready(f)
+        scroll(to: view.maxScrollY)
+        try checkLines()
+        scroll(to: view.minScrollY)
+        view.insertText("🍃", replacementRange: view.selectedRange())
+        view.breakUndoCoalescing()
+        try await ready(f)
+        scroll(to: view.maxScrollY)
+        try checkLines()
+        view.undoManager?.undo()
+        try await ready(f)
+        scroll(to: view.maxScrollY)
+        try checkLines()
+        #expect(try await f.text() == source + lines.joined(separator: "\n"))
         await f.close()
     }
 

@@ -3185,7 +3185,9 @@ final class DiagramTextView: NSTextView {
             ? HortusFile.standaloneSyntaxLanguage(for: representedPath)
             : HortusFile.syntaxLanguage(for: representedPath)
     }
-    var representedDocument: ObjectIdentifier?
+    var representedDocument: ObjectIdentifier? {
+        didSet { if representedDocument != oldValue { pairedFence = nil } }
+    }
     private var diagramViewportAnchor: (ordinal: UInt32, nodeID: String, screen: ScenePoint)?
     private(set) var lastInstallRestoredDiagramViewport = false
     var sourceTypingAttributes: [NSAttributedString.Key: Any]?
@@ -3622,6 +3624,8 @@ final class DiagramTextView: NSTextView {
     var sourceMode = false
     var codeCopyButtons: [Int: CodeBlockCopyButton] = [:]
     var pendingExpandedCodeBlock: (oldRange: NSRange, newBlock: EditingTypography.Block)?
+    // 只追踪最近自动补出的闭围栏。原文和粘贴的代码块仍按原有嵌套规则处理。
+    private var pairedFence: (openingEnd: Int, closing: NSRange)?
 
     var isLivePreviewDocument: Bool {
         !isReading && !sourceMode && isMarkdownDocument
@@ -3971,6 +3975,7 @@ final class DiagramTextView: NSTextView {
     }
     override func deleteBackward(_ sender: Any?) {
         guard isEditable else { return }
+        if shortenEmptyFencePair() { return }
         if shouldBlockCodeFenceBoundaryDelete(backward: true) { return }
         super.deleteBackward(sender)
         invalidateEnclosingCodeBlockSyntaxIfNeeded()
@@ -4032,6 +4037,85 @@ final class DiagramTextView: NSTextView {
             storage.edited(.editedAttributes, range: clamped, changeInLength: 0)
         }
         needsDisplay = true
+    }
+
+    /// 仅在光标仍在开围栏末尾且两行之间只有换行符时联动退格。
+    private func shortenEmptyFencePair() -> Bool {
+        guard let pair = pairedFence, isLivePreviewDocument, !compositionActive, !hasMarkedText(),
+              selectedRanges.count == 1, selectedRange() == NSRange(location: pair.openingEnd, length: 0),
+              let source = textStorage?.mutableString, NSMaxRange(pair.closing) <= source.length else { return false }
+        let start = pair.openingEnd - pair.closing.length
+        let opening = source.substring(with: NSRange(location: start, length: pair.closing.length))
+        let newline = source.substring(with: NSRange(location: pair.openingEnd, length: pair.closing.location - pair.openingEnd))
+        guard newline == "\n" || newline == "\r\n" || newline == "\r",
+              opening == source.substring(with: pair.closing),
+              let fence = CodeSyntaxHighlighter.parseOpeningFence(line: opening) else { return false }
+        let shortened = String(opening.dropLast())
+        let keepPair = fence.fenceCount > 3
+        let range = NSRange(location: start, length: NSMaxRange(pair.closing) - start)
+        breakUndoCoalescing()
+        insertText(keepPair ? shortened + newline + shortened : shortened, replacementRange: range)
+        breakUndoCoalescing()
+        if keepPair {
+            pairedFence = (pair.openingEnd - 1, NSRange(location: pair.closing.location - 1, length: pair.closing.length - 1))
+            setSelectedRange(NSRange(location: pair.openingEnd - 1, length: 0))
+        }
+        return true
+    }
+
+    /// 将新围栏作为一次原生替换提交，避免解析器暂时把后续正文并入代码块。
+    private func tryPairCodeFence(_ input: String, replacementRange: NSRange) -> Bool {
+        guard input == "`" || input == "~", isLivePreviewDocument,
+              !compositionActive, !hasMarkedText(), selectedRanges.count == 1,
+              let source = textStorage?.mutableString else { return false }
+        let caret = selectedRange()
+        guard caret.length == 0, caret.location >= 2, caret.location <= source.length,
+              replacementRange.location == NSNotFound || replacementRange == caret,
+              let marker = input.utf16.first,
+              source.character(at: caret.location - 1) == marker,
+              source.character(at: caret.location - 2) == marker else { return false }
+
+        var start = 0, end = 0, contentEnd = 0
+        source.getLineStart(&start, end: &end, contentsEnd: &contentEnd, for: caret)
+        guard caret.location == contentEnd else { return false }
+        let current = source.substring(with: NSRange(location: start, length: contentEnd - start))
+        let opening = current + input
+        guard let fence = CodeSyntaxHighlighter.parseOpeningFence(line: opening),
+              fence.isTopLevel, fence.info.isEmpty else { return false }
+        let newline = end > contentEnd
+            ? source.substring(with: NSRange(location: contentEnd, length: end - contentEnd)) : "\n"
+        var target = caret
+        if let pair = pairedFence, pair.closing.location == end, NSMaxRange(pair.closing) <= source.length {
+            let closing = source.substring(with: pair.closing)
+            if pair.openingEnd == contentEnd, current == closing {
+                // 输入第四个及更多标记时同步加长相邻的闭围栏，并保留缩进。
+                target.length = NSMaxRange(pair.closing) - contentEnd
+            } else if start > pair.openingEnd, opening == closing {
+                // 手动收尾时跳过已补出的围栏，不触发正文中的嵌套扩容。
+                let header = source.lineRange(for: NSRange(location: pair.openingEnd, length: 0))
+                let text = (NSMaxRange(header) == start ? newline : "") + closing
+                let range = NSRange(location: start, length: NSMaxRange(pair.closing) - start)
+                breakUndoCoalescing()
+                super.insertText(text, replacementRange: range)
+                breakUndoCoalescing()
+                return true
+            }
+        }
+        if target.length == 0 {
+            let mask = SourceStyleMask(rawValue: sourceStyling?.mask(at: start) ?? 0)
+            guard fence.fenceCount == 3, !mask.containsAny([.fencedCode, .frontmatter, .comment]),
+                  enclosingCodeBlockBody(for: caret) == nil else { return false }
+        }
+
+        let openingEnd = contentEnd + 1
+        let closing = NSRange(location: openingEnd + newline.utf16.count, length: opening.utf16.count)
+        breakUndoCoalescing()
+        super.insertText(input + newline + opening, replacementRange: target)
+        breakUndoCoalescing()
+        guard NSMaxRange(closing) <= source.length else { return true }
+        pairedFence = (openingEnd, closing)
+        setSelectedRange(NSRange(location: openingEnd, length: 0))
+        return true
     }
 
     private func tryExpandCodeFenceOnInsert(plain: String, replacementRange: NSRange) -> Bool {
@@ -4110,6 +4194,11 @@ final class DiagramTextView: NSTextView {
     override func insertText(_ string: Any, replacementRange: NSRange) {
         guard isEditable else { return }
         let plain = (string as? NSAttributedString)?.string ?? (string as? String)
+        if let plain, tryPairCodeFence(plain, replacementRange: replacementRange) {
+            if !hasMarkedText() { onCompositionState?(false); onCommit?() }
+            UndoMenuState.scheduleRefresh()
+            return
+        }
         if let plain, tryExpandCodeFenceOnInsert(plain: plain, replacementRange: replacementRange) {
             return
         }
@@ -4127,6 +4216,13 @@ final class DiagramTextView: NSTextView {
         UndoMenuState.scheduleRefresh()
     }
     func shiftBlocks(for range: NSRange, delta: Int) {
+        if let pair = pairedFence {
+            if range.location >= pair.openingEnd, NSMaxRange(range) < pair.closing.location {
+                pairedFence?.closing.location += delta
+            } else {
+                pairedFence = nil
+            }
+        }
         shiftEditingTypography(for: range, delta: delta)
         let preservedActiveTable = !isReading && tableEditor.isActive
             ? tableEditor.handleTextShift(original: range, delta: delta, storage: textStorage?.mutableString ?? ("" as NSString))

@@ -497,6 +497,118 @@ struct M17Tests {
         await f.close()
     }
 
+    private func typeFence(_ view: DiagramTextView, marker: String = "`") {
+        for _ in 0..<3 {
+            view.insertText(marker, replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+    }
+
+    @Test func codeBlockPairImmediatelyProtectsFollowingHeadingAndExistingFences() async throws {
+        let before = "- 前文😀\n\n"
+        let after = "\n## 标题\n\n" + String(repeating: "正文\n\n", count: 50) + "```\nold()\n```\n"
+        let f = try EditingTests.Fixture(before + after)
+        try await ready(f)
+        let start = before.utf16.count
+        f.view.setSelectedRange(NSRange(location: start, length: 0))
+        typeFence(f.view)
+        let paired = before + "```\n```" + after
+        #expect(f.view.string == paired)
+        #expect(f.view.selectedRange().location == start + 3)
+        try await ready(f)
+        #expect(f.view.sourceStyling?.codeBlock(containing: start + 9) == nil)
+        #expect(f.scroll.contentView.bounds.minY < 100)
+        f.view.insertText("swift", replacementRange: f.view.selectedRange())
+        f.view.insertNewline(nil)
+        try await ready(f)
+        #expect(f.view.selectedRange().location == start + 9)
+        f.view.insertText("let x = 1", replacementRange: f.view.selectedRange())
+        try await ready(f)
+        let expected = before + "```swift\nlet x = 1\n```" + after
+        #expect(f.view.string == expected)
+        #expect(try await f.text() == expected)
+        #expect(f.view.collapsedTypography.compactMap(\.codeBlock).count == 2)
+        await f.close()
+    }
+
+    @Test func codeBlockPairReusesClosingLineWhenManuallyFinished() async throws {
+        let f = try EditingTests.Fixture("开头\n\n\n## 标题\n")
+        try await ready(f)
+        f.view.setSelectedRange(NSRange(location: 4, length: 0))
+        typeFence(f.view)
+        f.view.insertNewline(nil)
+        try await ready(f)
+        typeFence(f.view)
+        try await ready(f)
+        #expect(f.view.string == "开头\n\n```\n\n```\n## 标题\n")
+        #expect(f.view.selectedRange().location == 12)
+        await f.close()
+    }
+
+    @Test func codeBlockPairAtEndUndoAndLiteralInput() async throws {
+        let f = try EditingTests.Fixture("行内 ")
+        try await ready(f)
+        f.view.setSelectedRange(NSRange(location: 3, length: 0))
+        typeFence(f.view)
+        #expect(f.view.string == "行内 ```")
+        f.view.insertNewline(nil)
+        f.view.insertText("~~", replacementRange: f.view.selectedRange())
+        // 让前一个按键的原生撤销组在本轮事件循环结束时提交。
+        f.view.breakUndoCoalescing()
+        try await ready(f)
+        f.view.insertText("~", replacementRange: f.view.selectedRange())
+        #expect(f.view.string == "行内 ```\n~~~\n~~~")
+        f.view.undoManager?.undo()
+        #expect(f.view.string == "行内 ```\n~~")
+        f.view.undoManager?.redo()
+        #expect(f.view.string == "行内 ```\n~~~\n~~~")
+        f.view.setSourceMode(true)
+        f.view.setSelectedRange(NSRange(location: f.view.sourceUTF16Length, length: 0))
+        f.view.insertNewline(nil)
+        typeFence(f.view)
+        #expect(f.view.string.hasSuffix("~~~\n```"))
+        await f.close()
+    }
+
+    @Test func codeBlockPairFastTypingAndLongFences() async throws {
+        let f = try EditingTests.Fixture("\n后文\n")
+        try await ready(f)
+        f.view.setSelectedRange(NSRange(location: 0, length: 0))
+        typeFence(f.view)
+        f.view.insertNewline(nil)
+        typeFence(f.view)
+        #expect(f.view.string == "```\n\n```\n后文\n")
+        await f.close()
+
+        let long = try EditingTests.Fixture("  ")
+        try await ready(long)
+        long.view.setSelectedRange(NSRange(location: 2, length: 0))
+        typeFence(long.view)
+        try await ready(long)
+        long.view.insertText("`", replacementRange: long.view.selectedRange())
+        #expect(long.view.string == "  ````\n  ````")
+        #expect(long.view.selectedRange().location == 6)
+        long.view.deleteBackward(nil)
+        #expect(long.view.string == "  ```\n  ```")
+        long.view.deleteBackward(nil)
+        #expect(long.view.string == "  ``")
+        #expect(long.view.selectedRange().location == 4)
+        await long.close()
+    }
+
+    @Test func codeBlockPairDoesNotRewritePasteOrAnExistingBlock() async throws {
+        let source = "开头\n\n```swift\n\n```\n"
+        let f = try EditingTests.Fixture(source)
+        try await ready(f)
+        let start = try offset("```swift", in: source)
+        f.view.setSelectedRange(NSRange(location: start + 9, length: 0))
+        typeFence(f.view, marker: "~")
+        #expect(f.view.string == "开头\n\n```swift\n~~~\n```\n")
+        f.view.setSelectedRange(NSRange(location: start - 1, length: 0))
+        f.view.insertText("```js\nx\n```", replacementRange: f.view.selectedRange())
+        #expect(f.view.string == "开头\n```js\nx\n```\n```swift\n~~~\n```\n")
+        await f.close()
+    }
+
     @Test func codeBlockFenceCollisionAutoExpandsOpeningAndClosingFences() async throws {
         let source = "Doc\n\n```markdown\nhello\n```\n\nEnd\n"
         let f = try EditingTests.Fixture(source)

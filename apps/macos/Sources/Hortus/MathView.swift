@@ -395,11 +395,12 @@ extension DiagramTextView {
             }
             let math = reused ?? MathBlockView(item, width: width, size: size, prefixWidth: prefixWidth, scrollerStyle: scrollerStyle)
             let oldPreferred = math.preferredSize
+            let oldRange = math.item.range
             math.item = item
             if reused != nil {
                 math.updateWidth(width, scrollerStyle: scrollerStyle)
             }
-            if reused == nil || math.item.range != item.range
+            if reused == nil || oldRange != item.range
                 || abs(oldPreferred.height - math.preferredSize.height) > 0.25
                 || abs(oldPreferred.width - math.preferredSize.width) > 0.25 {
                 changedRanges.append(block.paragraphRange)
@@ -407,13 +408,10 @@ extension DiagramTextView {
             math.onDoubleClick = nil
             math.onSelect = { [weak self, weak math] in
                 guard let self, let math, !self.compositionActive else { return }
-                self.editingCoordinator?.userDidInteract()
-                self.window?.makeFirstResponder(self)
                 guard let current = self.editingMathBlocks.first(where: { $0.item.identity == math.item.identity }) else { return }
                 if self.expandedMath.contains(current.item.identity) { return }
                 let target = self.editingEntryLocation(for: current)
-                self.setSelectedRange(NSRange(location: target, length: 0))
-                self.editingCoordinator?.mediaSelectionChanged()
+                self.revealPreviewSource(at: target, frame: math.frame)
             }
             if math.superview !== self {
                 math.isHidden = true
@@ -447,7 +445,7 @@ extension DiagramTextView {
 
         let projectionChanged = diagramStorage?.diagrams != oldProjection
         if projectionChanged || !changedRanges.isEmpty {
-            invalidateEditingMathRanges(changedRanges)
+            invalidatePreviewParagraphs(changedRanges)
         }
         needsLayout = true
         needsDisplay = true
@@ -499,7 +497,7 @@ extension DiagramTextView {
         expandedMath = nextExpanded
         rebuildEditingMathParagraphs()
         updateProjectionRanges()
-        invalidateEditingMathRanges(changedRanges)
+        invalidatePreviewParagraphs(changedRanges)
         needsLayout = true
         needsDisplay = true
     }
@@ -510,27 +508,6 @@ extension DiagramTextView {
             if !expandedMath.contains(block.item.identity) {
                 mathParagraphs[block.paragraphRange.location] = mathViews[index]
             }
-        }
-    }
-
-    func invalidateEditingMathRanges(_ ranges: [NSRange]) {
-        guard let storage = textStorage, storage.length > 0 else { return }
-        let clamped: [NSRange] = ranges.compactMap { raw in
-            let start = min(max(0, raw.location), storage.length)
-            let end = min(max(start, NSMaxRange(raw)), storage.length)
-            return end > start ? NSRange(location: start, length: end - start) : nil
-        }
-        guard !clamped.isEmpty else { return }
-        diagramStorage?.performEditingTransaction {
-            for range in clamped {
-                storage.edited(.editedAttributes, range: range, changeInLength: 0)
-            }
-        }
-        if let manager = textLayoutManager, let content = manager.textContentManager,
-           let minLocation = clamped.map(\.location).min(),
-           let startLoc = content.location(content.documentRange.location, offsetBy: minLocation),
-           let invalid = NSTextRange(location: startLoc, end: content.documentRange.endLocation) {
-            manager.invalidateLayout(for: invalid)
         }
     }
 

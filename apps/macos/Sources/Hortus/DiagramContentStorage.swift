@@ -149,6 +149,20 @@ final class DiagramContentStorage: NSTextContentStorage, @preconcurrency NSTextC
             }
             return NSTextParagraph(attributedString: projected)
         }
+        // 文末的空行由 TextKit 附在最后一个段落内。只改变 fragment 高度会让插入点
+        // 仍然落在 1 pt 占位符下方，被图片遮住。保留原生空行，按图片实际高度排占位行。
+        if let view = editor, view.isLivePreviewDocument, let text = textStorage?.mutableString,
+           NSMaxRange(range) == text.length, range.length > 0,
+           [0x0A, 0x0D].contains(text.character(at: text.length - 1)),
+           let index = view.mediaIndices(at: range.location).first, index < view.mediaViews.count {
+            let style = NSMutableParagraphStyle()
+            style.minimumLineHeight = view.mediaViews[index].preferredSize.height
+                + MacTypography.bodyLineSpacing(fontSize: view.bodyFontSize)
+            let placeholder = String(repeating: "\u{2060}", count: range.length - 1) + "\n"
+            return NSTextParagraph(attributedString: NSAttributedString(string: placeholder, attributes: [
+                .font: NSFont.systemFont(ofSize: 1), .paragraphStyle: style
+            ]))
+        }
         if let paragraph = projections[range] { return paragraph }
         let paragraph = NSTextParagraph(attributedString: NSAttributedString(string: String(repeating: "\u{2060}", count: max(0, range.length - 1)) + "\n",
                                                                             attributes: [.font: NSFont.systemFont(ofSize: 1)]))

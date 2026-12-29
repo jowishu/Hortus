@@ -2011,6 +2011,7 @@ final class SourceStyling {
            let follow = MacTypography.followingListBlockRange(in: storage.mutableString, after: targetRange, styling: self) {
             invalidationRange = NSUnionRange(invalidationRange, follow)
         }
+        view.editingCoordinator?.willInvalidateStyledParagraphs(startingAt: invalidationRange.location)
         view.diagramStorage?.performEditingTransaction {
             if initial || fullInvalidate { storage.setAttributes(base, range: NSRange(location: 0, length: storage.length)) }
             storage.edited(.editedAttributes, range: invalidationRange, changeInLength: 0)

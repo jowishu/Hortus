@@ -325,6 +325,7 @@ struct NoteText: NSViewRepresentable {
         private var applyingInitialAnchor = false
         private var layoutSuppressionDepth = 0
         private var scrollYBeforeStyling: CGFloat?
+        private var caretBeforeStyling: (location: Int, offset: CGFloat)?
         private var lastAnchorScrollY: CGFloat?
         private var initialAnchorToken = 0
         var hasPendingInitialAnchor: Bool { pendingInitialAnchor != nil }
@@ -816,6 +817,13 @@ struct NoteText: NSViewRepresentable {
                 scrollYBeforeStyling = y
             }
         }
+        // 只有异步样式实际改变了活动行之前的段落，才需要补偿。
+        func willInvalidateStyledParagraphs(startingAt start: Int) {
+            guard scrollYBeforeStyling != nil, layoutSuppressionDepth == 1, caretBeforeStyling == nil, let view,
+                  let active = view.activeEditingLineRanges.first, start < active.location else { return }
+            caretBeforeStyling = visibleCaretAnchor(in: view)
+        }
+
         func didApplyStyles(markInitialReady: Bool = true) {
             // 文末软换行合并时，TextKit 有时把视口推到可滚动范围之外。
             // 仅在同步排版产生越界且原位置仍有效时恢复，保留用户主动滚动。
@@ -825,6 +833,12 @@ struct NoteText: NSViewRepresentable {
                previousY <= view.maxScrollY, scroll.contentView.bounds.minY > view.maxScrollY + 0.5 {
                 scroll.contentView.scroll(to: CGPoint(x: scroll.contentView.bounds.minX, y: previousY))
                 scroll.reflectScrolledClipView(scroll.contentView)
+            }
+            if let anchor = caretBeforeStyling {
+                caretBeforeStyling = nil
+                if let view, view.selectedRange() == NSRange(location: anchor.location, length: 0) {
+                    restoreMediaLayoutAnchor(anchor)
+                }
             }
             endLayoutScrollSuppression()
             if markInitialReady {
@@ -1058,10 +1072,42 @@ struct NoteText: NSViewRepresentable {
                 lastAnchorScrollY = nil
             }
         }
-        /// 异步安装图表或媒体前采集当前可视区稳定正文行相对视口顶部的垂直偏移。
+        // 只在即将提交重排时记录可见插入点。异步任务等待期间，用户可能已移到别处。
+        // 手动滚走、输入法组字、表格编辑和显式定位都不应触发追踪光标的滚动。
+        private func visibleCaretAnchor(in view: DiagramTextView, excluding ranges: [NSRange] = [],
+                                        changingLine: Bool = false) -> (location: Int, offset: CGFloat)? {
+            guard view.isLivePreviewDocument, !loading, !userLiveScrolling,
+                  pendingInitialAnchor == nil, !view.compositionActive, !view.tableEditor.isActive,
+                  view.selectedRanges.count == 1 else { return nil }
+            let caret = view.selectedRange()
+            guard caret.length == 0, caret.location <= view.sourceUTF16Length else { return nil }
+            if changingLine {
+                guard !isSuppressingLayoutScroll else { return nil }
+                let active = view.activeEditingLineRanges
+                // NSLocationInRange 不含右端点。普通文末输入仍在原活动行，不请求额外排版。
+                guard !active.isEmpty, !active.contains(where: {
+                    NSLocationInRange(caret.location, $0)
+                        || (caret.location == view.sourceUTF16Length && NSMaxRange($0) == caret.location
+                            && $0.length > 0 && view.textStorage?.mutableString.lineRange(for: caret) == $0)
+                }) else { return nil }
+            }
+            guard !ranges.contains(where: { NSLocationInRange(caret.location, $0) }),
+                  let offset = view.viewportOffsetForCharacter(at: caret.location) else { return nil }
+            // TextKit 在选中末尾合成空行时会先去掉占位段落的行距。以选中前
+            // 的位置为准，让第一字开始排版时和空行使用同一条基线。
+            if changingLine, caret.location == view.sourceUTF16Length,
+               let previous = view.mediaBlocks.last, NSMaxRange(previous.range) + 1 == caret.location,
+               !view.mediaProjection.contains(previous.range), view.mediaReplacesParagraph(previous.range),
+               let text = view.textStorage?.mutableString, text.length == caret.location,
+               [0x0A, 0x0D].contains(text.character(at: caret.location - 1)) {
+                return (caret.location, offset + MacTypography.bodyLineSpacing(fontSize: view.bodyFontSize))
+            }
+            return (caret.location, offset)
+        }
+
         private func captureVisibleAnchor(in view: DiagramTextView, excluding ranges: [NSRange]) -> (location: Int, offset: CGFloat)? {
-            guard !userLiveScrolling else { return nil }
-            return view.visibleViewportAnchor(excluding: ranges)
+            guard !userLiveScrolling, !view.compositionActive else { return nil }
+            return visibleCaretAnchor(in: view, excluding: ranges) ?? view.visibleViewportAnchor(excluding: ranges)
         }
         /// 图表或媒体安装引起前文高度变化后，单帧同步按 deltaY 补偿滚动偏移，钉住当前可视行。
         private func restoreVisibleAnchor(_ anchor: (location: Int, offset: CGFloat), in view: DiagramTextView) {
@@ -1082,6 +1128,22 @@ struct NoteText: NSViewRepresentable {
             defer { endLayoutScrollSuppression() }
             restoreVisibleAnchor(anchor, in: view)
         }
+        private func restoreCaretIfMoved(_ anchor: (location: Int, offset: CGFloat), in view: DiagramTextView) {
+            // 切行已同步排版受影响的段落。普通上下键移动只需平移已测量的行，
+            // 强制整片视口重新排版会阻塞长文档的下一次按键。
+            guard let scroll = view.enclosingScrollView,
+                  let line = view.characterLineRect(at: anchor.location), line.height > 0 else { return }
+            let clip = scroll.contentView
+            let desired = line.minY - anchor.offset - view.scrollTopInset
+            guard abs(desired - clip.bounds.minY) > 0.5 else { return }
+            if desired > view.maxScrollY || !view.effectiveVisibleRect.intersects(line) {
+                restoreMediaLayoutAnchor(anchor)
+                return
+            }
+            clip.scroll(to: CGPoint(x: clip.bounds.minX, y: max(view.minScrollY, desired)))
+            scroll.reflectScrolledClipView(clip)
+        }
+
         private struct KnowledgeKey: Equatable {
             let document: ObjectIdentifier
             let revision: UInt64
@@ -1277,27 +1339,11 @@ struct NoteText: NSViewRepresentable {
             if let view { view.linkCompletion.update(view: view, handle: input?.knowledgeHandle, edited: false) }
             selectionChanged()
         }
-        // 离开图片源码时，先记录新光标所在正文行的位置。上方图片恢复预览后，
-        // 该行可能被推到几屏之外。图片之间的切换由图片点击逻辑自行定位。
-        private func caretAnchorForImageExit(in view: DiagramTextView) -> (location: Int, offset: CGFloat)? {
-            guard view.mediaProjection.count < view.mediaBlocks.count, view.isLivePreviewDocument,
-                  !loading, !userLiveScrolling, !isSuppressingLayoutScroll, pendingInitialAnchor == nil,
-                  !view.tableEditor.isActive, view.selectedRanges.count == 1 else { return nil }
-            let caret = view.selectedRange()
-            guard caret.length == 0, caret.location != NSNotFound,
-                  !view.mediaBlocks.contains(where: { NSLocationInRange(caret.location, $0.range) }) else { return nil }
-            let projected = Set(view.mediaProjection)
-            guard view.mediaBlocks.contains(where: {
-                $0.prepared.block.columns.isEmpty && NSMaxRange($0.range) <= caret.location && !projected.contains($0.range)
-            }), let offset = view.viewportOffsetForCharacter(at: caret.location) else { return nil }
-            return (caret.location, offset)
-        }
-
         private func selectionChanged(updateHeading: Bool = true) {
             guard let view, !view.compositionActive else { return }
-            let imageExitAnchor = caretAnchorForImageExit(in: view)
-            view.updateMediaProjection()
+            let anchor = visibleCaretAnchor(in: view, changingLine: true)
             suppressSelection = true
+            view.updateMediaProjection(selectionChanged: true)
             view.updateEditingMathProjection()
             view.updateTypographyProjection(invalidate: true)
             view.updateActiveEditingLineRanges(invalidate: true)
@@ -1312,7 +1358,9 @@ struct NoteText: NSViewRepresentable {
             if expanded != view.expanded {
                 suppressSelection = true; view.expanded = expanded; view.install(view.blocks); suppressSelection = false
             }
-            if let imageExitAnchor { restoreMediaLayoutAnchor(imageExitAnchor) }
+            if let anchor, view.selectedRange() == NSRange(location: anchor.location, length: 0) {
+                restoreCaretIfMoved(anchor, in: view)
+            }
             view.applySourceHighlight(caret: selections.first?.location ?? NSNotFound)
             if updateHeading, let caret = selections.first?.location, caret != NSNotFound {
                 updateOutline(at: caret)
@@ -1646,13 +1694,11 @@ struct NoteText: NSViewRepresentable {
         }
         private func editSource(_ ordinal: UInt32) {
             guard let view, !view.compositionActive, let block = view.blocks.first(where: { $0.ordinal == ordinal }) else { return }
-            view.window?.makeFirstResponder(view)
             // 跳入源码由明确的“编辑源码”动作触发；节点行仍只处理折叠。
             let line = view.textStorage?.mutableString.lineRange(for: NSRange(location: block.range.location, length: 0))
             let start = view.isMermaidDocument ? block.range.location : line.map(NSMaxRange) ?? block.range.location
-            view.setSelectedRange(NSRange(location: min(NSMaxRange(block.range) - 1, start), length: 0))
-            selectionChanged()
-            view.scrollRangeToVisible(view.selectedRange())
+            let target = min(NSMaxRange(block.range) - 1, start)
+            view.revealPreviewSource(at: target, frame: view.diagramViews[ordinal]?.frame ?? .zero)
         }
         func schedule(force: Bool = false, debounce: Bool = false) {
             guard let input, let view, !loading else { return }
@@ -1846,12 +1892,16 @@ struct NoteText: NSViewRepresentable {
                                 || old.reason != new.reason
                         }
                     let predictedGeometryChanged = diagramGeometryChangedBefore || mediaGeometryChangedBefore || mathGeometryChangedBefore
-                    let canCompensateViewport = pendingInitialAnchor == nil
-                        && !userLiveScrolling
-                        && interactionGeneration == scheduledInteraction
-                    let visibleAnchor = (predictedGeometryChanged && canCompensateViewport)
-                        ? captureVisibleAnchor(in: view, excluding: replacingRanges)
-                        : nil
+                    let committingInteraction = interactionGeneration
+                    let visibleAnchor: (location: Int, offset: CGFloat)?
+                    if predictedGeometryChanged, pendingInitialAnchor == nil, !userLiveScrolling {
+                        // 等待期间发生过交互时，只保护此刻仍在屏内的新光标，不追踪旧视口。
+                        visibleAnchor = committingInteraction == scheduledInteraction
+                            ? captureVisibleAnchor(in: view, excluding: replacingRanges)
+                            : visibleCaretAnchor(in: view, excluding: replacingRanges)
+                    } else {
+                        visibleAnchor = nil
+                    }
                     let editingTableActive = !view.isReading && view.tableEditor.isActive
                     blocks = rendered
                     preparedMath = preparedEditingMath
@@ -1901,7 +1951,7 @@ struct NoteText: NSViewRepresentable {
                         } else if !skipAnchorAndLayout,
                                   let visibleAnchor,
                                   !userLiveScrolling,
-                                  interactionGeneration == scheduledInteraction,
+                                  interactionGeneration == committingInteraction,
                                   !view.lastInstallRestoredDiagramViewport {
                             restoreVisibleAnchor(visibleAnchor, in: view)
                         }
@@ -3376,6 +3426,13 @@ final class DiagramTextView: NSTextView {
                 manager.ensureLayout(for: range)
             }
         }
+        // 末尾换行之后的空行没有正文字符，折叠前一段时不能把它定位到该段末尾。
+        if !isReading, clampedPosition == sourceUTF16Length, clampedPosition > 0,
+           let text = textStorage?.mutableString, text.length == clampedPosition,
+           [0x0A, 0x0D].contains(text.character(at: clampedPosition - 1)),
+           let caret = insertionRect(at: location, in: manager) {
+            return caret
+        }
         let targetLoc: any NSTextLocation
         if manager.textLayoutFragment(for: location) != nil {
             targetLoc = location
@@ -3400,9 +3457,10 @@ final class DiagramTextView: NSTextView {
         let fragmentOrigin = CGPoint(x: fragment.layoutFragmentFrame.minX + textContainerInset.width,
                                      y: fragment.layoutFragmentFrame.minY + textContainerInset.height)
         let local = content.offset(from: fragment.rangeInElement.location, to: targetLoc)
-        if let line = fragment.textLineFragments.first(where: {
-            NSLocationInRange(local, $0.characterRange) || local == NSMaxRange($0.characterRange)
-        }) {
+        // 折行边界属于下一视觉行。仅片段末尾没有下一行时才回退到上一行。
+        let lines = fragment.textLineFragments
+        if let line = lines.first(where: { NSLocationInRange(local, $0.characterRange) })
+            ?? lines.last(where: { local == NSMaxRange($0.characterRange) }) {
             return line.typographicBounds.offsetBy(dx: fragmentOrigin.x, dy: fragmentOrigin.y)
         }
         return fragment.layoutFragmentFrame.offsetBy(dx: textContainerInset.width, dy: textContainerInset.height)
@@ -3479,6 +3537,18 @@ final class DiagramTextView: NSTextView {
         return max(0, floor(effectiveVisibleRect.height * writing.scrollPastEndRatio) - textContainerInset.height)
     }
 
+    // 空末行和自动折行处需要插入点自身的矩形，不能用前一个字符的行高。
+    private func insertionRect(at location: any NSTextLocation, in manager: NSTextLayoutManager) -> CGRect? {
+        var caret = CGRect.zero
+        manager.enumerateTextSegments(in: NSTextRange(location: location), type: .selection,
+                                      options: .rangeNotRequired) { _, rect, _, _ in
+            caret = rect
+            return false
+        }
+        guard caret.height > 0 else { return nil }
+        return caret.offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
+    }
+
     // AppKit 会把刚越过视口底边的插入点居中，连同文末留白一起滚入。
     // 普通输入只露出实际光标，手动滚动仍可使用完整的文档高度。
     override func scrollRangeToVisible(_ range: NSRange) {
@@ -3487,20 +3557,13 @@ final class DiagramTextView: NSTextView {
               range.length == 0, range == selectedRange(), range.location != NSNotFound,
               let scroll = hostScroll, let manager = textLayoutManager,
               let content = manager.textContentManager,
-              let location = content.location(content.documentRange.location, offsetBy: range.location)
+              let location = content.location(content.documentRange.location, offsetBy: range.location),
+              let caret = insertionRect(at: location, in: manager)
         else { return super.scrollRangeToVisible(range) }
 
-        // 空末行和自动折行处需要插入点自身的矩形，不能用前一个字符的行高。
-        var caret = CGRect.zero
-        manager.enumerateTextSegments(in: NSTextRange(location: location), type: .selection,
-                                      options: .rangeNotRequired) { _, rect, _, _ in
-            caret = rect
-            return false
-        }
-        caret.origin.y += textContainerOrigin.y
         let visible = effectiveVisibleRect
         // 只拦截可能把留白带入视口的向下滚动。输入时文档高度有时比选区晚一帧更新。
-        guard caret.height > 0, caret.height <= visible.height, caret.minY >= visible.minY,
+        guard caret.height <= visible.height, caret.minY >= visible.minY,
               range.location == sourceUTF16Length || caret.midY + visible.height / 2 >= frame.height - extraHeight
         else { return super.scrollRangeToVisible(range) }
         guard caret.maxY > visible.maxY else { return }
@@ -3509,6 +3572,19 @@ final class DiagramTextView: NSTextView {
         origin.y = min(maxScrollY, origin.y + ceil(caret.maxY - visible.maxY))
         clip.scroll(to: origin)
         scroll.reflectScrolledClipView(clip)
+    }
+
+    /// 直接点预览时以被点击内容为准，避免选区回调和显式定位分别滚动一次。
+    func revealPreviewSource(at location: Int, frame: CGRect) {
+        guard !compositionActive else { return }
+        let offset = viewportOffsetForRect(frame).map { max(0, $0) }
+        let coordinator = editingCoordinator
+        coordinator?.userDidInteract()
+        coordinator?.beginLayoutScrollSuppression()
+        defer { coordinator?.endLayoutScrollSuppression() }
+        window?.makeFirstResponder(self)
+        revealCharacter(at: location, viewportOffset: offset)
+        coordinator?.mediaSelectionChanged()
     }
 
     /// 先迁移原生视口，再按实际片段定位；避免长文的估算高度把目标夹在可视区外。
@@ -4052,6 +4128,28 @@ final class DiagramTextView: NSTextView {
     func shouldUseLivePreview(for paragraphRange: NSRange) -> Bool {
         guard isLivePreviewDocument else { return false }
         return !isLineActiveForEditing(paragraphRange)
+    }
+
+    /// 预览展开或收起时只重建变化段落，让 TextKit 平移其余已测量片段。
+    func invalidatePreviewParagraphs(_ ranges: [NSRange]) {
+        guard let storage = textStorage, let manager = textLayoutManager,
+              let content = manager.textContentManager else { return }
+        let changed = LivePreviewProjection.normalize(ranges, limit: storage.length).filter { $0.length > 0 }
+        guard !changed.isEmpty else { return }
+        content.performEditingTransaction {
+            for range in changed {
+                storage.edited(.editedAttributes, range: range, changeInLength: 0)
+            }
+        }
+        for range in changed {
+            if let start = content.location(content.documentRange.location, offsetBy: range.location),
+               let end = content.location(content.documentRange.location, offsetBy: NSMaxRange(range)),
+               let invalid = NSTextRange(location: start, end: end) {
+                manager.invalidateLayout(for: invalid)
+            }
+        }
+        needsLayout = true
+        needsDisplay = true
     }
 
     func updateActiveEditingLineRanges(invalidate: Bool) {

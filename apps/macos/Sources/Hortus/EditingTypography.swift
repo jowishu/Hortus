@@ -252,7 +252,8 @@ extension DiagramTextView {
         guard invalidate, let diagramStorage else { return }
         let changed = Set(old).symmetricDifference(next)
         let ranges = LivePreviewProjection.normalize(changed.map(\.range) + additional, limit: storage.length)
-        guard !ranges.isEmpty else { return }
+        guard let first = ranges.first else { return }
+        editingCoordinator?.willInvalidateStyledParagraphs(startingAt: first.location)
         diagramStorage.performEditingTransaction {
             for range in ranges where range.length > 0 {
                 storage.edited(.editedAttributes, range: range, changeInLength: 0)
@@ -430,7 +431,7 @@ extension DiagramTextView {
         let localOffset = max(0, caret - fragStart)
         let targetLine = first ? lines.first! : lines.last!
         let r = targetLine.characterRange
-        return localOffset >= r.location && localOffset <= NSMaxRange(r)
+        return NSLocationInRange(localOffset, r) || (!first && localOffset == NSMaxRange(r))
     }
 
     /// 非源码模式下上下键平滑进出折叠代码块、可视化表格、Frontmatter 与注释块。

@@ -93,13 +93,10 @@ final class InlineMathView: NSView {
         var ancestor = superview
         while ancestor != nil && !(ancestor is DiagramTextView) { ancestor = ancestor?.superview }
         guard let host = ancestor as? DiagramTextView, !host.isReading, !host.compositionActive else { return false }
-        host.editingCoordinator?.userDidInteract()
-        host.window?.makeFirstResponder(host)
         let range = attachment.item.range
         let delimiter = attachment.item.prepared.block.block ? 2 : 1
         let target = min(host.sourceUTF16Length, min(NSMaxRange(range), range.location + min(delimiter, range.length)))
-        host.setSelectedRange(NSRange(location: target, length: 0))
-        host.editingCoordinator?.mediaSelectionChanged()
+        host.revealPreviewSource(at: target, frame: convert(bounds, to: host))
         return true
     }
     fileprivate func activateForReadingDoubleClickIfNeeded(_ event: NSEvent) -> Bool {

@@ -837,4 +837,144 @@ struct LivePreviewTests {
 
         await f.close()
     }
+
+    @Test(arguments: ["math", "code", "diagram", "link", "inline"])
+    func previewExitKeepsDestinationLineStable(_ kind: String) async throws {
+        let block: String
+        switch kind {
+        case "math": block = "$$\n" + String(repeating: "a +\n", count: 9) + "b\n$$"
+        case "code": block = "~~~swift\nlet x = 1\n~~~"
+        case "diagram": block = "~~~mermaid\nflowchart TD\nA --> B --> C --> D\n~~~"
+        case "link": block = "[正文](https://example.com/" + String(repeating: "link/", count: 90) + ")"
+        default: block = "$" + String(repeating: "x + ", count: 90) + "y$"
+        }
+        let padding = String(repeating: "前后正文\n\n", count: 24)
+        let source = padding + block + "\n\n输入位置\n\n" + padding
+        let f = try EditingTests.Fixture(source)
+        f.view.minimumDocumentHeightForTesting = 0
+        try await ready(f)
+        let target = (source as NSString).range(of: "输入位置").location
+        f.view.setSelectedRange(NSRange(location: padding.utf16.count + 1, length: 0))
+        f.layoutHost()
+        f.view.restoreViewportAnchor(location: target, offset: 290)
+        f.layoutHost()
+        let before = try #require(f.view.viewportOffsetForCharacter(at: target))
+        f.view.setSelectedRange(NSRange(location: target, length: 0))
+        f.layoutHost()
+        let after = try #require(f.view.characterLineRect(at: target)).minY - f.view.effectiveVisibleRect.minY
+        #expect(abs(after - before) <= 3, "\(kind) before=\(before), after=\(after)")
+        #expect(f.view.selectedRange() == NSRange(location: target, length: 0))
+        #expect(f.view.string == source)
+        await f.close()
+    }
+
+    @Test(arguments: [false, true])
+    func previewInstallInsideViewportKeepsTypingLineStable(moveDuringRender: Bool) async throws {
+        let padding = String(repeating: "前后正文\n\n", count: 20)
+        let source = padding + "$$\na + b\n$$\n\n输入位置\n\n" + padding
+        let f = try EditingTests.Fixture(source)
+        f.view.minimumDocumentHeightForTesting = 0
+        try await ready(f)
+        let target = (source as NSString).range(of: "输入位置").location
+        f.view.setSelectedRange(NSRange(location: target, length: 0))
+        f.view.clearAttachedContent()
+        f.layoutHost()
+        f.view.restoreViewportAnchor(location: target, offset: 320)
+        f.layoutHost()
+        f.coordinator.schedule(force: true)
+        let caret = moveDuringRender ? target + 1 : target
+        if moveDuringRender {
+            f.coordinator.userDidInteract()
+            f.view.setSelectedRange(NSRange(location: caret, length: 0))
+        }
+        let before = try #require(f.view.viewportOffsetForCharacter(at: caret))
+        try await ready(f)
+        #expect(f.view.mathViews.count == 1)
+        #expect(f.view.selectedRange() == NSRange(location: caret, length: 0))
+        let after = try #require(f.view.characterLineRect(at: caret)).minY - f.view.effectiveVisibleRect.minY
+        #expect(abs(after - before) <= 3, "before=\(before), after=\(after)")
+        await f.close()
+    }
+
+    @Test func previewDelayedCodeFoldingPreservesVisibleCaretOnly() async throws {
+        let padding = String(repeating: "正文\n\n", count: 30)
+        let source = padding + "~~~swift\nlet number = 42\n~~~\n\n输入位置\n\n" + padding
+        let f = try EditingTests.Fixture(source)
+        f.view.minimumDocumentHeightForTesting = 0
+        try await ready(f)
+        let target = (source as NSString).range(of: "输入位置").location
+        let styles = f.view.editingTypography
+        try #require(styles.blocks.contains(where: { $0.isFencedCode }))
+        f.view.setSelectedRange(NSRange(location: target, length: 0))
+        f.view.installEditingTypography(EditingTypography())
+        f.layoutHost()
+        f.view.restoreViewportAnchor(location: target, offset: 300)
+        f.layoutHost()
+        let before = try #require(f.view.viewportOffsetForCharacter(at: target))
+        f.coordinator.willApplyStyles()
+        f.view.installEditingTypography(styles)
+        f.coordinator.didApplyStyles()
+        f.layoutHost()
+        let after = try #require(f.view.viewportOffsetForCharacter(at: target))
+        #expect(abs(after - before) <= 3, "before=\(before), after=\(after)")
+
+        // 主动滚到文首时，下一次重排不能追到屏幕之外的插入点。
+        f.scroll.contentView.scroll(to: .zero)
+        f.scroll.reflectScrolledClipView(f.scroll.contentView)
+        f.layoutHost()
+        let top = f.scroll.contentView.bounds.minY
+        #expect(f.view.viewportOffsetForCharacter(at: target) == nil)
+        f.coordinator.willApplyStyles()
+        f.view.installEditingTypography(EditingTypography())
+        f.coordinator.didApplyStyles()
+        f.layoutHost()
+        #expect(abs(f.scroll.contentView.bounds.minY - top) <= 1)
+        #expect(f.view.selectedRange() == NSRange(location: target, length: 0))
+        await f.close()
+    }
+
+    @Test func previewWrappedLineStartBelongsToNextVisualLine() async throws {
+        let f = try EditingTests.Fixture(String(repeating: "换行位置", count: 70))
+        try await ready(f)
+        let manager = try #require(f.view.textLayoutManager)
+        let start = try #require(manager.textContentManager?.documentRange.location)
+        let fragment = try #require(manager.textLayoutFragment(for: start))
+        let next = try #require(fragment.textLineFragments.dropFirst().first)
+        let boundary = next.characterRange.location
+        let previous = try #require(f.view.characterLineRect(at: boundary - 1))
+        let first = try #require(f.view.characterLineRect(at: boundary))
+        let second = try #require(f.view.characterLineRect(at: boundary + 1))
+        #expect(first.minY > previous.minY)
+        #expect(first.minY == second.minY)
+        await f.close()
+    }
+
+    @Test func previewImageExitToEmptyFinalLineKeepsInsertionVisible() async throws {
+        let source = String(repeating: "正文\n\n", count: 32) + "![长图](tall.png)\n"
+        let f = try EditingTests.Fixture(source)
+        f.view.minimumDocumentHeightForTesting = 0
+        try MediaTests.writeImage(f.vault.appendingPathComponent("tall.png"), width: 480, height: 1600)
+        try await ready(f)
+        let image = try #require(f.view.mediaBlocks.first)
+        f.view.revealCharacter(at: image.range.location, viewportOffset: 350)
+        f.layoutHost()
+        let end = NSRange(location: source.utf16.count, length: 0)
+        let before = f.view.firstRect(forCharacterRange: end, actualRange: nil)
+        try #require(before.height > 0)
+        f.view.setSelectedRange(end)
+        f.layoutHost()
+        let after = f.view.firstRect(forCharacterRange: end, actualRange: nil)
+        #expect(abs(before.midY - after.midY) <= 3)
+        let local = f.view.convert(f.window.convertFromScreen(after), from: nil)
+        #expect(f.view.effectiveVisibleRect.contains(local))
+        #expect(f.view.selectedRange() == end)
+        let preview = try #require(f.view.mediaViews.first)
+        #expect(local.minY >= preview.frame.maxY - 1)
+        f.view.insertText("继续", replacementRange: NSRange(location: NSNotFound, length: 0))
+        try await ready(f)
+        let typed = f.view.firstRect(forCharacterRange: f.view.selectedRange(), actualRange: nil)
+        #expect(abs(typed.midY - after.midY) <= 3)
+        #expect(f.view.string == source + "继续")
+        await f.close()
+    }
 }

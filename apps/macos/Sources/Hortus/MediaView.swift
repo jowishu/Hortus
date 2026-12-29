@@ -1627,14 +1627,7 @@ extension DiagramTextView {
                     media.onEdit = { [weak self, weak media] in
                         guard let self, let media, !compositionActive,
                               let index = mediaViews.firstIndex(where: { $0 === media }) else { return }
-                        // 切换选区会收起当前图片，也可能让前一张图重新展开。先记住图片
-                        // 在窗口中的位置，再按重排后的源码行定位；长图顶部可能已滚出视口。
-                        let location = mediaBlocks[index].range.location
-                        let offset = viewportOffsetForRect(media.frame).map { max(0, $0) }
-                        editingCoordinator?.userDidInteract()
-                        window?.makeFirstResponder(self)
-                        revealCharacter(at: location, viewportOffset: offset)
-                        editingCoordinator?.mediaSelectionChanged()
+                        revealPreviewSource(at: mediaBlocks[index].range.location, frame: media.frame)
                     }
                 }
             } else {
@@ -1710,7 +1703,7 @@ extension DiagramTextView {
               !mediaViews.contains(where: { !$0.isHidden && $0.imagePending }) else { return }
         mediaPaintedAt = ProcessInfo.processInfo.systemUptime
     }
-    func updateMediaProjection() {
+    func updateMediaProjection(selectionChanged: Bool = false) {
         let selections = selectedRanges.map(\.rangeValue)
         let activeTableRange = !isReading ? tableEditor.activeProjectedRange : nil
         let pendingTableRange = !isReading ? editingCoordinator?.pendingTableEntryRange : nil
@@ -1729,9 +1722,15 @@ extension DiagramTextView {
             }
         }.map(\.range)
         guard projected != mediaProjection else { return }
+        let previous = mediaProjection
         mediaProjection = projected
         updateProjectionRanges()
-        invalidateMediaLayout()
+        if selectionChanged {
+            let changed = Set(previous).symmetricDifference(projected)
+            invalidatePreviewParagraphs(changed.map { paragraphRange($0) })
+        } else {
+            invalidateMediaLayout()
+        }
     }
     var projectedMathParagraphs: [NSRange] {
         isReading ? [] : editingMathBlocks.filter { !expandedMath.contains($0.item.identity) }.map(\.paragraphRange)

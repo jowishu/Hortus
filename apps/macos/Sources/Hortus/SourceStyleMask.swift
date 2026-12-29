@@ -26,6 +26,10 @@ struct SourceStyleMask: OptionSet, Hashable, Sendable {
     static let unresolved   = Self(rawValue: 1 << 19)
     static let calloutTitle = Self(rawValue: 1 << 20)
 
+    static let softBreak    = Self(rawValue: 1 << 21)
+    static let spacedBreak  = Self(rawValue: 1 << 22)
+    static let proseBreaks: Self = [.softBreak, .spacedBreak]
+
     static let code: Self = [.inlineCode, .codeBlock]
     static let wikiLink: Self = [.link, .wiki]
     static let quoteOrCallout: Self = [.quote, .callout]

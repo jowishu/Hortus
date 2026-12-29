@@ -62,6 +62,107 @@ struct LivePreviewTests {
                 "sendClick 未命中自定义拦截，已阻止落入 NSTextView.mouseDown 模态死等 (point=\(point))")
     }
 
+    @Test func proseWrapsAcrossSourceLinesAndPreservesEditingOffsets() async throws {
+        let source = """
+        ### 传输接口
+
+        从宏观层面来看，使用 KVSender 和 KVReceiver 来管理数据的发送与接收。 实际的数据传输在后台线程中进行，
+        提供了一套 Python 接口，用于与该线程进行交互。 所有操作均为非阻塞式，且支持轮询传输过程的状态。
+
+        ~~~python
+        first()
+        second()
+        ~~~
+        """
+        let f = try EditingTests.Fixture(source)
+        f.window.setContentSize(NSSize(width: 1080, height: 540))
+        try await ready(f)
+        let ns = source as NSString
+        let offset = ns.range(of: "提供").location
+        func rect(_ needle: String) -> CGRect {
+            let pos = (f.view.string as NSString).range(of: needle).location
+            return f.view.firstRect(forCharacterRange: NSRange(location: pos, length: 1), actualRange: nil)
+        }
+        let left = rect("进行")
+        let right = rect("提供")
+        #expect(left.height > 0 && right.minX > left.minX)
+        #expect(abs(left.minY - right.minY) < 1)
+        #expect(rect("状态").minY < right.minY)
+        #expect(rect("first").minY > rect("second").minY)
+        #expect(f.view.string == source)
+
+        f.view.setSelectedRange(NSRange(location: offset, length: 0))
+        f.layoutHost()
+        #expect(abs(rect("进行").minY - rect("提供").minY) < 1)
+        f.view.insertText("新", replacementRange: f.view.selectedRange())
+        f.view.breakUndoCoalescing()
+        try await ready(f)
+        let expected = ns.replacingCharacters(in: NSRange(location: offset, length: 0), with: "新")
+        #expect(f.view.selectedRange().location == offset + 1)
+        #expect(f.view.string == expected)
+        #expect(try await f.text() == expected)
+        #expect(abs(rect("进行").minY - rect("新提供").minY) < 1)
+        f.view.undoManager?.undo()
+        try await ready(f)
+        #expect(f.view.string == source)
+        #expect(try await f.text() == source)
+        await f.close()
+    }
+
+    @Test func proseKeepsParagraphBoundariesAndSupportsReverseEnumeration() async throws {
+        let source = "首行\n次行\n末行\n\none\ntwo  \nthree\n\n末\n尾"
+        let f = try EditingTests.Fixture(source)
+        try await ready(f)
+        let storage = try #require(f.view.diagramStorage)
+        func elements(_ reverse: Bool) -> [String] {
+            var result: [String] = []
+            _ = storage.enumerateTextElements(from: nil, options: reverse ? [.reverse] : []) { item in
+                if let paragraph = item as? NSTextParagraph {
+                    result.append(paragraph.attributedString.string.replacingOccurrences(of: "\u{200B}", with: ""))
+                }
+                return true
+            }
+            return result
+        }
+        let expected = ["首行次行末行\n", "\n", "one two  \n", "three\n", "\n", "末尾"]
+        #expect(elements(false) == expected)
+        #expect(elements(true) == Array(expected.reversed()))
+        f.view.setSourceMode(true)
+        try await ready(f)
+        #expect(elements(false).joined() == source)
+        f.view.setSourceMode(false)
+        try await ready(f)
+        #expect(elements(false) == expected)
+        await f.close()
+    }
+
+    @Test func proseReflowsAfterSplittingAndJoiningDuringEditing() async throws {
+        let f = try EditingTests.Fixture("开头，\n继续\n\n下一段")
+        try await ready(f)
+        func y(_ needle: String) -> CGFloat {
+            let position = (f.view.string as NSString).range(of: needle)
+            return f.view.firstRect(forCharacterRange: position, actualRange: nil).minY
+        }
+        #expect(abs(y("开头") - y("继续")) < 1)
+        f.view.setSelectedRange(NSRange(location: 4, length: 0))
+        f.view.insertNewline(nil)
+        try await ready(f)
+        #expect(f.view.string == "开头，\n\n继续\n\n下一段")
+        #expect(y("开头") > y("继续"))
+        f.view.deleteBackward(nil)
+        try await ready(f)
+        #expect(abs(y("开头") - y("继续")) < 1)
+        f.view.setMarkedText("zai", selectedRange: NSRange(location: 3, length: 0),
+                             replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(f.view.hasMarkedText())
+        f.view.insertText("再", replacementRange: NSRange(location: NSNotFound, length: 0))
+        try await ready(f)
+        #expect(try await f.text() == "开头，\n再继续\n\n下一段")
+        #expect(abs(y("开头") - y("再继续")) < 1)
+        #expect(y("再继续") > y("下一段"))
+        await f.close()
+    }
+
     // MARK: - A1：按行实时预览投影与白名单完整度
 
     @Test func whitelistProjectionHidesAndTransformsInactiveLinesWhileKeepingLengthsEqual() async throws {

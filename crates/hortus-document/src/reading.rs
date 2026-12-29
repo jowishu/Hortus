@@ -761,17 +761,7 @@ fn paragraph_breaks(
         if !matches!(event, Event::SoftBreak) {
             continue;
         }
-        let left = text[..range.start].trim_end_matches([' ', '\t']);
-        let right = text[range.end..].trim_start_matches([' ', '\t']);
-        let markers = ['*', '_', '~', '`', '='];
-        let before = left.trim_end_matches(markers).chars().next_back();
-        let after = right.trim_start_matches(markers).chars().next();
-        let separator = if before.is_some_and(media::is_cjk) && after.is_some_and(media::is_cjk) {
-            ""
-        } else {
-            " "
-        };
-        breaks.push((left.len()..text.len() - right.len(), separator));
+        breaks.push(markdown::soft_break(text, range));
     }
     breaks
 }

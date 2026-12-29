@@ -1143,6 +1143,7 @@ struct NoteText: NSViewRepresentable {
 
         func textStorage(_ storage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,
                          range editedRange: NSRange, changeInLength delta: Int) {
+            view?.diagramStorage?.invalidateProse()
             guard !suppress, editedMask.contains(.editedCharacters), let view else { return }
             cancelPendingInitialAnchor()
             let replacement = storage.attributedSubstring(from: editedRange).string
@@ -1866,6 +1867,7 @@ struct NoteText: NSViewRepresentable {
         func textLayoutManager(_ manager: NSTextLayoutManager, textLayoutFragmentFor location: any NSTextLocation,
                                in element: NSTextElement) -> NSTextLayoutFragment {
             let fragment = NoteLayoutFragment(textElement: element, range: nil)
+            fragment.proseParagraph = element as? ProseParagraph
             if let content = manager.textContentManager {
                 view?.configure(fragment, at: content.offset(from: content.documentRange.location, to: location))
             }
@@ -1876,6 +1878,8 @@ struct NoteText: NSViewRepresentable {
 
 /// 每个段落始终使用同一种片段；切换显示或改变宽度时只更新几何，不重建源码段落。
 final class NoteLayoutFragment: NSTextLayoutFragment {
+    // 存储刷新缓存后，未失效的屏外片段仍需持有原段落。
+    var proseParagraph: ProseParagraph?
     var normalizesReadingExtraLine = false
     var extraLineHeight: CGFloat = 22
     private var extraLine: SourceEmptyLine?

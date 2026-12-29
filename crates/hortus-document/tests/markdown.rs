@@ -420,3 +420,25 @@ fn indented_code_block_first_line_indent_has_code_block_mask() {
             .any(|s| s.kind == Kind::CodeBlock && s.bytes.start == q_ws)
     );
 }
+
+#[test]
+fn soft_breaks_only_join_plain_paragraphs() {
+    let text = "### 标题\n\n进行，\r\n提供\n\none\n  two  \nthree\\\nfour\n\n> a\n> b\n\n- a\n  b\n\n~~~python\na\nb\n~~~\n\nA | B\n---|---\nx | y\n";
+    let breaks: Vec<_> = markdown::runs(text)
+        .into_iter()
+        .filter_map(|run| {
+            let mask = run.mask & (3 << 21);
+            (mask != 0).then(|| {
+                (
+                    String::from_utf16(&text.encode_utf16().collect::<Vec<_>>()[run.range])
+                        .unwrap(),
+                    mask,
+                )
+            })
+        })
+        .collect();
+    assert_eq!(
+        breaks,
+        vec![("\r\n".to_owned(), 1 << 21), ("\n  ".to_owned(), 1 << 22)]
+    );
+}

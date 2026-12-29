@@ -79,6 +79,7 @@ pub enum Kind {
     Frontmatter,
     Rule,
     FencedCode,
+    SoftBreak { space: bool },
 }
 impl Kind {
     pub fn mask(self) -> u32 {
@@ -104,6 +105,8 @@ impl Kind {
             Self::Rule => 32768,
             Self::OrderedList | Self::UnorderedList | Self::Task => 0,
             Self::FencedCode => 65536,
+            Self::SoftBreak { space: false } => 1 << 21,
+            Self::SoftBreak { space: true } => 1 << 22,
         }
     }
 }
@@ -184,7 +187,10 @@ impl SemanticSink for Vec<(Kind, Range<usize>)> {
 struct ReadingSink(Vec<(Kind, Range<usize>)>);
 impl SemanticSink for ReadingSink {
     fn insert(&mut self, kind: Kind, range: Range<usize>) {
-        self.0.push((kind, range));
+        // 阅读块单独按块内偏移处理软换行，不把编辑器的布局位传给阅读样式。
+        if !matches!(kind, Kind::SoftBreak { .. }) {
+            self.0.push((kind, range));
+        }
     }
     fn clear_ranges(&mut self, ranges: &[Range<usize>]) {
         clear_ranges(&mut self.0, ranges, true);
@@ -256,6 +262,22 @@ pub(crate) fn body_start(text: &str) -> usize {
     0
 }
 
+/// 阅读和实时编辑共用分隔规则，范围包含换行两侧的水平空白。
+pub(crate) fn soft_break(text: &str, range: Range<usize>) -> (Range<usize>, &'static str) {
+    let left = text[..range.start].trim_end_matches([' ', '\t']);
+    let right = text[range.end..].trim_start_matches([' ', '\t']);
+    let markers = ['*', '_', '~', '`', '='];
+    let before = left.trim_end_matches(markers).chars().next_back();
+    let after = right.trim_start_matches(markers).chars().next();
+    let separator =
+        if before.is_some_and(crate::media::is_cjk) && after.is_some_and(crate::media::is_cjk) {
+            ""
+        } else {
+            " "
+        };
+    (left.len()..text.len() - right.len(), separator)
+}
+
 fn analyze_into(
     text: &str,
     spans: &mut impl SemanticSink,
@@ -295,10 +317,38 @@ fn analyze_into(
     let mut math_ranges = Vec::new();
     let mut html_ranges = Vec::new();
     let mut callout_lines = Vec::new();
+    let mut depth = 0usize;
+    let mut prose = false;
     for (event, local) in Parser::new_ext(&text[body_start..], options).into_offset_iter() {
         let r = local.start + body_start..local.end + body_start;
         let source = &text[r.clone()];
+        match &event {
+            Event::Start(tag) => {
+                if depth == 0 {
+                    // 源码分析不启用表格扩展，保留表格和独立媒体的物理行。
+                    prose = matches!(tag, Tag::Paragraph)
+                        && !source.contains("![")
+                        && !source.contains("$$")
+                        && !(source.contains('|')
+                            && Parser::new_ext(source, options | Options::ENABLE_TABLES)
+                                .any(|event| matches!(event, Event::Start(Tag::Table(_)))));
+                }
+                depth += 1;
+            }
+            Event::End(_) => depth -= 1,
+            _ => {}
+        }
         match event {
+            Event::SoftBreak if prose => {
+                let (range, separator) = soft_break(text, r);
+                push(
+                    spans,
+                    Kind::SoftBreak {
+                        space: !separator.is_empty(),
+                    },
+                    range,
+                );
+            }
             event @ (Event::Start(Tag::HtmlBlock) | Event::InlineHtml(_))
                 if html_comments && source.starts_with("<!--") =>
             {

@@ -1,5 +1,13 @@
 import AppKit
 
+/// NSTextContentStorage 默认按物理行填充这两个范围。跨行元素需要显式给出末行分隔符。
+final class ProseParagraph: NSTextParagraph {
+    var content: NSTextRange?
+    var separator: NSTextRange?
+    override var paragraphContentRange: NSTextRange? { content }
+    override var paragraphSeparatorRange: NSTextRange? { separator }
+}
+
 /// 保留原始文本与位置；仅在显示元素中使用等长的不可见字符，避免排版隐藏源码。
 final class DiagramContentStorage: NSTextContentStorage, @preconcurrency NSTextContentStorageDelegate {
     weak var editor: DiagramTextView?
@@ -147,10 +155,94 @@ final class DiagramContentStorage: NSTextContentStorage, @preconcurrency NSTextC
         return paragraph
     }
 
+    // TextKit 只弱引用枚举出的元素。每个物理行入口均指向同一段落，反向枚举亦然。
+    private var paragraphs: [Int: ProseParagraph] = [:]
+
+    func invalidateProse() {
+        paragraphs.removeAll(keepingCapacity: true)
+    }
+
+    @MainActor
+    private func cacheProseParagraph(at offset: Int) {
+        guard let view = editor, view.isLivePreviewDocument, let styling = view.sourceStyling,
+              let storage = textStorage, offset >= 0, offset < storage.length else { return }
+        let text: NSString = storage.mutableString
+        func joins(at end: Int) -> Bool {
+            guard end > 0, end < text.length,
+                  SourceStyleMask(rawValue: styling.mask(at: end - 1)).containsAny(.proseBreaks)
+            else { return false }
+            let unit = text.character(at: end - 1)
+            return (unit == 10 || unit == 13) && diagramContaining(end) == nil
+        }
+        func line(at index: Int) -> NSRange {
+            text.paragraphRange(for: NSRange(location: index, length: 0))
+        }
+        let current = line(at: offset)
+        guard joins(at: current.location) || joins(at: NSMaxRange(current)) else { return }
+
+        // 超长的无空行文档不能交给 Core Text 一次排版。仅在超出预算时，
+        // 以源码行首所在的固定区间分批，保证从任意行正向和反向查找结果一致。
+        func group(bounded: Bool) -> [NSRange]? {
+            var first = current
+            let batchSize = 384  // UTF-16 单元，限制光标切行时需要重新投影的文本量
+            let bucket = current.location / batchSize
+            var count = 1
+            while joins(at: first.location) {
+                let previous = line(at: first.location - 1)
+                if bounded && previous.location / batchSize != bucket { break }
+                count += 1
+                if !bounded && (count > 128 || NSMaxRange(current) - previous.location > 16384) { return nil }
+                first = previous
+            }
+            var lines = [first]
+            while let last = lines.last, joins(at: NSMaxRange(last)) {
+                let next = line(at: NSMaxRange(last))
+                if next.length == 0 || (bounded && next.location / batchSize != bucket) { break }
+                if !bounded && (lines.count >= 128 || NSMaxRange(next) - first.location > 16384) { return nil }
+                lines.append(next)
+            }
+            return lines
+        }
+        guard let lines = group(bounded: false) ?? group(bounded: true), lines.count > 1,
+              let first = lines.first, let last = lines.last else { return }
+        let start = first.location
+        let end = NSMaxRange(last)
+        let range = NSRange(location: start, length: end - start)
+        var contentEnd = 0
+        text.getParagraphStart(nil, end: nil, contentsEnd: &contentEnd, for: last)
+        guard let a = location(documentRange.location, offsetBy: start),
+              let b = location(documentRange.location, offsetBy: contentEnd),
+              let c = location(documentRange.location, offsetBy: end) else { return }
+
+        // 分行应用活动行、行内公式及标记投影，最后再把软换行替换成等长的显示字符。
+        let display = NSMutableAttributedString()
+        for item in lines {
+            guard let part = textContentStorage(self, textParagraphWith: item),
+                  part.attributedString.length == item.length else { return }
+            display.append(part.attributedString)
+        }
+        styling.overlapping(range) { run, span in
+            let mask = SourceStyleMask(rawValue: run.mask)
+            guard mask.containsAny(.proseBreaks), NSMaxRange(span) <= contentEnd,
+                  text.substring(with: span).utf16.allSatisfy({ [9, 10, 13, 32].contains($0) }) else { return }
+            let replacement = String(repeating: "\u{2060}", count: span.length - 1)
+                + (mask.contains(.spacedBreak) ? " " : "\u{200B}")
+            display.replaceCharacters(in: NSRange(location: span.location - start, length: span.length), with: replacement)
+        }
+        let paragraph = ProseParagraph(attributedString: display)
+        paragraph.textContentManager = self
+        paragraph.elementRange = NSTextRange(location: a, end: c)
+        paragraph.content = NSTextRange(location: a, end: b)
+        paragraph.separator = NSTextRange(location: b, end: c)
+        for item in lines { paragraphs[item.location] = paragraph }
+    }
+
     /// 枚举直接越过图内源码；反向枚举仍返回图块首段，边界覆盖被跳过的范围。
     override func enumerateTextElements(from location: (any NSTextLocation)?, options: NSTextContentManager.EnumerationOptions = [],
                                         using block: (NSTextElement) -> Bool) -> (any NSTextLocation)? {
-        guard !mergedDiagrams.isEmpty else { return super.enumerateTextElements(from: location, options: options, using: block) }
+        let view = editor
+        let flow = Thread.isMainThread && MainActor.assumeIsolated { view?.isLivePreviewDocument == true }
+        guard flow || !mergedDiagrams.isEmpty else { return super.enumerateTextElements(from: location, options: options, using: block) }
         let reverse = options.contains(.reverse)
         var position = location ?? (reverse ? documentRange.endLocation : documentRange.location)
         var edge: (any NSTextLocation)?
@@ -168,11 +260,21 @@ final class DiagramContentStorage: NSTextContentStorage, @preconcurrency NSTextC
                     next = self.location(self.documentRange.location, offsetBy: target)
                     return false
                 }
+                if flow, self.paragraphs[offset] == nil {
+                    MainActor.assumeIsolated { view?.diagramStorage?.cacheProseParagraph(at: offset) }
+                }
+                if flow, let paragraph = self.paragraphs[offset],
+                   let group = paragraph.elementRange {
+                    next = reverse ? group.location : group.endLocation
+                    stopped = !block(paragraph)
+                    return false
+                }
                 if !block(element) { stopped = true; return false }
                 return true
             }
             if let currentEdge { edge = currentEdge }
-            if stopped || next == nil { return edge }
+            if stopped { return next ?? edge }
+            if next == nil { return edge }
             // 原生组合或跨围栏替换可能暂时使范围落在段落中间，不能在同一位置反复枚举。
             let direction = next!.compare(position)
             if direction != (reverse ? .orderedAscending : .orderedDescending) { return edge }

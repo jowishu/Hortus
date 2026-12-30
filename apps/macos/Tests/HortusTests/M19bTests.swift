@@ -547,6 +547,26 @@ struct M19bTests {
         #expect(!fixture.view.linkCompletion.onScreen)
         #expect(fixture.view.string == "See [[\(chosenTarget)]]")
 
+        let view = fixture.view
+        for (tail, suffix) in [("旧#段落|别名😀]]", "#段落|别名😀]]"), ("|别名]]", "|别名]]"),
+                               ("]]", "]]"), ("]", "]]"), ("", "]]")] {
+            let draft = "See [[arch\(tail) + [[next]]"
+            view.insertText(draft, replacementRange: NSRange(location: 0, length: view.sourceUTF16Length))
+            view.setSelectedRange(NSRange(location: "See [[arch".utf16.count, length: 0))
+            view.linkCompletion.update(view: view, handle: handle, edited: true)
+            for _ in 0..<200 where !view.linkCompletion.onScreen {
+                try await Task.sleep(for: .milliseconds(15))
+            }
+            try #require(view.linkCompletion.onScreen)
+            let target = try #require(view.linkCompletion.results.first?.insertTarget)
+            #expect(view.linkCompletion.keyDown(returnEvent, in: view))
+            let prefix = "See [[\(target)\(suffix)"
+            #expect(view.string == prefix + " + [[next]]")
+            #expect(view.selectedRange() == NSRange(location: prefix.utf16.count, length: 0))
+            view.undoManager?.undo()
+            #expect(view.string == draft)
+        }
+
         await fixture.close()
     }
 }

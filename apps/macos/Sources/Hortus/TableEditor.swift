@@ -520,6 +520,7 @@ final class TableCellEditorTextView: NSTextView {
     let localUndoManager = UndoManager()
     override var undoManager: UndoManager? { localUndoManager }
 
+    var onMoveAcrossColumn: ((Int) -> Void)?
     var onNavigateNext: (() -> Void)?
     var onNavigatePrevious: (() -> Void)?
     var onNavigateDownOrExit: (() -> Void)?
@@ -604,6 +605,27 @@ final class TableCellEditorTextView: NSTextView {
         localUndoManager.removeAllActions()
     }
 
+    // 单元格自己用 bounds 滚动拼音。若再让 AppKit 把滚动量计入文字原点，
+    // 首次折行上屏时插入光标会沿用上一个 bounds 的偏移，落到下一行。
+    override var textContainerOrigin: NSPoint {
+        NSPoint(x: textContainerInset.width, y: textContainerInset.height)
+    }
+
+    // 选词期间只在单元格内部跟随插入点，避免尚未确认的拼音撑高整行。
+    func keepCompositionVisible() {
+        guard isComposing, let layout = layoutManager, let container = textContainer else {
+            if bounds.origin != .zero { setBoundsOrigin(.zero) }
+            return
+        }
+        layout.ensureLayout(for: container)
+        guard layout.numberOfGlyphs > 0 else { return }
+        let index = min(selectedRange().location, max(0, string.utf16.count - 1))
+        let glyph = min(layout.glyphIndexForCharacter(at: index), layout.numberOfGlyphs - 1)
+        let line = layout.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil)
+        let offset = max(0, line.maxY + 2 * textContainerInset.height - bounds.height)
+        if abs(bounds.minY - offset) > 0.5 { setBoundsOrigin(CGPoint(x: 0, y: offset)) }
+    }
+
     func requiredHeight(forCellWidth width: CGFloat) -> CGFloat {
         guard let layout = layoutManager, let container = textContainer else {
             return TableCanvas.minimumRowHeight(fontSize: Double(font?.pointSize ?? 15), bodyFont: bodyFontFamily)
@@ -665,6 +687,7 @@ final class TableCellEditorTextView: NSTextView {
         super.unmarkText()
         if !settingMarked {
             onCompositionChange?(false)
+            onDraftChanged?()
         }
         UndoMenuState.scheduleRefresh()
     }
@@ -732,6 +755,18 @@ final class TableCellEditorTextView: NSTextView {
     override func cancelOperation(_ sender: Any?) {
         guard !isComposing else { return }
         onEscapeExit?()
+    }
+
+    override func moveLeft(_ sender: Any?) {
+        guard !isComposing else { return }
+        guard selectedRange() == NSRange(location: 0, length: 0) else { super.moveLeft(sender); return }
+        onMoveAcrossColumn?(-1)
+    }
+
+    override func moveRight(_ sender: Any?) {
+        guard !isComposing else { return }
+        guard selectedRange() == NSRange(location: string.utf16.count, length: 0) else { super.moveRight(sender); return }
+        onMoveAcrossColumn?(1)
     }
 
     override func moveUp(_ sender: Any?) {
@@ -1137,6 +1172,7 @@ final class TableEditorController {
         cellEditor.hostTextView = host
         actionBar.isHidden = true
 
+        cellEditor.onMoveAcrossColumn = { [weak self] step in self?.moveAcrossColumn(step) }
         cellEditor.onNavigateNext = { [weak self] in self?.navigateNext() }
         cellEditor.onNavigatePrevious = { [weak self] in self?.navigatePrevious() }
         cellEditor.onNavigateDownOrExit = { [weak self] in self?.navigateDownOrExit() }
@@ -1177,7 +1213,7 @@ final class TableEditorController {
                 return
             }
             cellEditor.finishComposition(discardMarked: true)
-            _ = commitCurrentCell()
+            guard commitCurrentCellResult() != .rejected else { return }
             if var updated = session {
                 let clamped = updated.model.clamped(TableCellCoord(row: row, column: column))
                 updated.activeCell = clamped
@@ -1190,6 +1226,7 @@ final class TableEditorController {
         // 若正在编辑另一张表格，先提交并退出旧会话。
         if session != nil {
             endSession(commit: true, moveCaretTo: nil, restoreFocus: false)
+            guard session == nil else { return }
         }
 
         // 重新定位当前 mediaRange（提交旧表可能平移了后续块偏移）。
@@ -1478,9 +1515,20 @@ final class TableEditorController {
 
     // MARK: - 键盘导航
 
+    // 方向键只在同一行内跨格，不全选目标文本，也不隐式增行。
+    private func moveAcrossColumn(_ step: Int) {
+        guard let current = session else { return }
+        let column = current.activeCell.column + step
+        guard (0..<current.model.columnCount).contains(column),
+              commitCurrentCellResult() != .rejected, var updated = session else { return }
+        updated.activeCell = TableCellCoord(row: current.activeCell.row, column: column)
+        session = updated
+        mountCellEditor(selectAll: false)
+        if step > 0 { cellEditor.setSelectedRange(NSRange(location: 0, length: 0)) }
+    }
+
     private func navigateNext() {
-        _ = commitCurrentCell()
-        guard var current = session else { return }
+        guard commitCurrentCellResult() != .rejected, var current = session else { return }
         let row = current.activeCell.row
         let col = current.activeCell.column
         if col + 1 < current.model.columnCount {
@@ -1504,8 +1552,7 @@ final class TableEditorController {
     }
 
     private func navigatePrevious() {
-        _ = commitCurrentCell()
-        guard var current = session else { return }
+        guard commitCurrentCellResult() != .rejected, var current = session else { return }
         let row = current.activeCell.row
         let col = current.activeCell.column
         if col > 0 {
@@ -1523,8 +1570,7 @@ final class TableEditorController {
     }
 
     private func navigateDownOrExit() {
-        _ = commitCurrentCell()
-        guard var current = session else { return }
+        guard commitCurrentCellResult() != .rejected, var current = session else { return }
         if current.activeCell.row + 1 < current.model.rowCount {
             current.activeCell = TableCellCoord(row: current.activeCell.row + 1, column: current.activeCell.column)
             session = current
@@ -1536,8 +1582,7 @@ final class TableEditorController {
     }
 
     private func navigateUpOrExit() {
-        _ = commitCurrentCell()
-        guard var current = session else { return }
+        guard commitCurrentCellResult() != .rejected, var current = session else { return }
         if current.activeCell.row > 0 {
             current.activeCell = TableCellCoord(row: current.activeCell.row - 1, column: current.activeCell.column)
             session = current
@@ -1549,8 +1594,7 @@ final class TableEditorController {
     }
 
     private func escapeAndExit() {
-        _ = commitCurrentCell()
-        guard let current = session else { return }
+        guard commitCurrentCellResult() != .rejected, let current = session else { return }
         let after = caretOffsetAfterTable(current)
         endSession(commit: false, moveCaretTo: after, restoreFocus: true)
     }
@@ -1574,6 +1618,8 @@ final class TableEditorController {
     private func handleDraftChanged() {
         guard let current = session, let mediaView = current.mediaView, let canvas = mediaView.tableCanvas else { return }
         let cellRect = canvas.cellFrame(row: current.activeCell.row, column: current.activeCell.column)
+        cellEditor.keepCompositionVisible()
+        guard !cellEditor.isComposing else { return }
         let neededHeight = cellEditor.requiredHeight(forCellWidth: cellRect.width)
         if neededHeight > cellRect.height + 0.5 {
             canvas.setActiveEditingCell(current.activeCell, minimumRowHeight: neededHeight)
@@ -1679,8 +1725,7 @@ final class TableEditorController {
     func performAction(_ action: TableAction) {
         guard isActive else { return }
         cellEditor.finishComposition(discardMarked: true)
-        _ = commitCurrentCell()
-        guard let current = session else { return }
+        guard commitCurrentCellResult() != .rejected, let current = session else { return }
         let coord = current.activeCell
         switch action {
         case .insertRowAbove:
@@ -1970,12 +2015,14 @@ final class TableEditorController {
         }
         let colWidth = cell.column < canvas.columns.count ? canvas.columns[cell.column] : 0
         let baseHeight = canvas.baseRowHeight(at: cell.row)
-        let neededHeight = colWidth > 0 ? cellEditor.requiredHeight(forCellWidth: colWidth) : baseHeight
+        let neededHeight = cellEditor.isComposing ? cellEditor.frame.height
+            : (colWidth > 0 ? cellEditor.requiredHeight(forCellWidth: colWidth) : baseHeight)
         let targetMinHeight: CGFloat? = neededHeight > baseHeight + 0.5 ? neededHeight : nil
         canvas.setActiveEditingCell(cell, minimumRowHeight: targetMinHeight)
         mediaView.syncSizeFromTableCanvas(notifySizeChange: false)
         let finalRect = canvas.cellFrame(row: cell.row, column: cell.column)
         cellEditor.frame = finalRect
+        cellEditor.keepCompositionVisible()
         if cellEditor.superview !== canvas {
             canvas.addSubview(cellEditor)
         }

@@ -70,6 +70,11 @@ enum TableVisualStyle {
         return NSColor.labelColor.withAlphaComponent(dark ? 0.09 : 0.07)
     }
 
+    static func columnDividerColor(dark: Bool, increasedContrast: Bool) -> NSColor {
+        let alpha: CGFloat = increasedContrast ? (dark ? 0.38 : 0.30) : (dark ? 0.20 : 0.16)
+        return NSColor.labelColor.withAlphaComponent(alpha)
+    }
+
     static func outerBorderColor(dark: Bool, increasedContrast: Bool) -> NSColor {
         if increasedContrast {
             return NSColor.labelColor.withAlphaComponent(dark ? 0.38 : 0.30)
@@ -79,6 +84,7 @@ enum TableVisualStyle {
 
     static let headerDividerWidth: CGFloat = 1.0
     static let bodyDividerWidth: CGFloat = 0.5
+    static let columnDividerWidth: CGFloat = 1
 }
 
 /// 按规范路径共享去重的后台文件系统监听中心：
@@ -194,6 +200,7 @@ final class MediaFileWatchHub: @unchecked Sendable {
 final class TableCanvas: NSView {
     override var isFlipped: Bool { true }
     private(set) var columns: [Double] = []
+    private var availableWidth: Double = 0
     private var texts: [NSAttributedString] = []
     private var rawSources: [String] = []
     private var baseHeights: [CGFloat] = []
@@ -224,18 +231,19 @@ final class TableCanvas: NSView {
     var onOpenLink: ((String, String?) -> Void)?
     var onShowTag: ((String) -> Void)?
 
-    init(_ block: MediaBlock, size: Double, math: [[PreparedMathBlock]], knowledge: KnowledgeMarkupInfo? = nil,
+    init(_ block: MediaBlock, width: Double? = nil, size: Double, math: [[PreparedMathBlock]], knowledge: KnowledgeMarkupInfo? = nil,
          increasedContrast: Bool = false, bodyFont: String? = nil, codeFont: String? = nil) {
         super.init(frame: .zero)
         setAccessibilityElement(true); setAccessibilityRole(.table)
-        update(block, size: size, math: math, knowledge: knowledge, increasedContrast: increasedContrast,
+        update(block, width: width ?? block.columns.reduce(0, +), size: size, math: math, knowledge: knowledge, increasedContrast: increasedContrast,
                bodyFont: bodyFont, codeFont: codeFont)
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func update(_ block: MediaBlock, size: Double, math: [[PreparedMathBlock]], knowledge: KnowledgeMarkupInfo? = nil,
+    func update(_ block: MediaBlock, width: Double, size: Double, math: [[PreparedMathBlock]], knowledge: KnowledgeMarkupInfo? = nil,
                 increasedContrast: Bool = false, bodyFont: String? = nil, codeFont: String? = nil) {
-        self.columns = block.columns
+        availableWidth = width
+        var minimums = Array(repeating: Self.minimumColumnWidth(size), count: block.columns.count)
         self.fontSize = size
         self.bodyFont = bodyFont
         self.codeFont = codeFont
@@ -309,7 +317,10 @@ final class TableCanvas: NSView {
                     guard NSMaxRange(range) <= text.length else { continue }
                     let attachment = NSTextAttachment()
                     let color = styling.style(formula.block.mask | header)[.foregroundColor] as? NSColor ?? .textColor
-                    attachment.attachmentCell = TableMathCell(formula, color: color)
+                    let cell = TableMathCell(formula, color: color)
+                    attachment.attachmentCell = cell
+                    let column = index % block.columns.count
+                    minimums[column] = max(minimums[column], cell.measuredSize.width + 20)
                     text.addAttribute(.attachment, value: attachment, range: range)
                 }
             }
@@ -317,7 +328,7 @@ final class TableCanvas: NSView {
             paragraph.lineSpacing = 4
             let alignment = block.alignments[index % block.columns.count]
             paragraph.alignment = alignment == 1 ? .center : alignment == 2 ? .right : .left
-            // 列宽已保证放得下最长的词；按词换行，超长网址系统会自己按字符断
+            // 优先按词换行。单个词或网址超出列宽时，TextKit 按字符断行。
             paragraph.lineBreakMode = .byWordWrapping
             text.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: text.length))
             allLinks.append(linksForCell)
@@ -335,21 +346,46 @@ final class TableCanvas: NSView {
         self.cellLabels = cellLabels
         self.cellElementCache.removeAll(keepingCapacity: true)
         self.allCellElementsCache = nil
-        let minRowHeight = Self.minimumRowHeight(fontSize: size, bodyFont: bodyFont)
-        self.baseHeights = (0..<Int(block.rows)).map { row in
-            (0..<block.columns.count).map { column in
-                let text = texts[row * block.columns.count + column]
-                let measured = ceil(text.boundingRect(
-                    with: CGSize(width: max(1, block.columns[column] - 20), height: .greatestFiniteMagnitude),
-                    options: [.usesLineFragmentOrigin, .usesFontLeading]).height) + 16
-                return max(minRowHeight, measured)
-            }.max() ?? minRowHeight
-        }
+        columns = fittedColumns(block.columns, minimums: minimums)
+        measureRows(Int(block.rows))
         recomputeHeightsAndFrame()
         setAccessibilityLabel(cellLabels.joined(separator: ", "))
         toolTip = math.flatMap { $0 }.compactMap(\.reason).joined(separator: "\n")
         setAccessibilityHelp(toolTip)
         needsDisplay = true
+    }
+
+    // 每格左右各留 10pt，至少能显示四个汉字。不可拆分的公式另计。
+    private static func minimumColumnWidth(_ size: Double) -> Double { 4 * size + 20 }
+
+    private func fittedColumns(_ preferred: [Double], minimums: [Double]) -> [Double] {
+        guard !preferred.isEmpty else { return [] }
+        let minimumWidth = minimums.reduce(0, +)
+        guard availableWidth > minimumWidth else { return minimums }
+        let widths = zip(preferred, minimums).map { max($0, $1) }
+        let naturalWidth = widths.reduce(0, +)
+        if naturalWidth <= availableWidth {
+            let extra = (availableWidth - naturalWidth) / Double(widths.count)
+            return widths.map { $0 + extra }
+        }
+        // 只压缩各列超过下限的部分，长文本在格内换行。
+        let scale = (availableWidth - minimumWidth) / (naturalWidth - minimumWidth)
+        return zip(widths, minimums).map { width, minimum in minimum + (width - minimum) * scale }
+    }
+
+    private func measureRows(_ count: Int) {
+        let minHeight = Self.minimumRowHeight(fontSize: fontSize, bodyFont: bodyFont)
+        baseHeights = (0..<count).map { row in
+            var height = minHeight
+            for column in columns.indices {
+                let text = texts[row * columns.count + column]
+                let bounds = text.boundingRect(
+                    with: CGSize(width: max(1, columns[column] - 20), height: .greatestFiniteMagnitude),
+                    options: [.usesLineFragmentOrigin, .usesFontLeading])
+                height = max(height, ceil(bounds.height) + 16)
+            }
+            return height
+        }
     }
 
     /// 统一单行与空行的最小行高，确保 `TableCanvas.update`、`applyOptimistic` 与格内编辑器测量同口径。
@@ -394,11 +430,11 @@ final class TableCanvas: NSView {
             return attr
         }
 
-        let defaultColWidth: Double = max(92, columns.last ?? 110)
         if oldCols != newCols {
+            let minimum = Self.minimumColumnWidth(fontSize)
             var nextCols = Array(columns.prefix(newCols))
-            while nextCols.count < newCols { nextCols.append(defaultColWidth) }
-            columns = nextCols
+            while nextCols.count < newCols { nextCols.append(minimum) }
+            columns = fittedColumns(nextCols, minimums: Array(repeating: minimum, count: newCols))
         }
 
         var nextTexts: [NSAttributedString] = []
@@ -431,16 +467,7 @@ final class TableCanvas: NSView {
         texts = nextTexts
         rawSources = nextSources
         layoutCache.removeAll(keepingCapacity: true)
-        let minRowHeight = Self.minimumRowHeight(fontSize: fontSize, bodyFont: bodyFont)
-        baseHeights = (0..<newRows).map { row in
-            (0..<newCols).map { column in
-                let text = texts[row * newCols + column]
-                let measured = ceil(text.boundingRect(
-                    with: CGSize(width: max(1, columns[column] - 20), height: .greatestFiniteMagnitude),
-                    options: [.usesLineFragmentOrigin, .usesFontLeading]).height) + 16
-                return max(minRowHeight, measured)
-            }.max() ?? minRowHeight
-        }
+        measureRows(newRows)
         activeEditingCell = activeCell
         activeRowMinHeight = nil
         recomputeHeightsAndFrame()
@@ -706,6 +733,15 @@ final class TableCanvas: NSView {
             bodyLines.stroke()
         }
 
+        // 沿已有列边界画线，只对绘制位置做像素对齐，保留单元格原始布局与点击范围。
+        let dividerWidth = TableVisualStyle.columnDividerWidth
+        let scale = window?.backingScaleFactor ?? 1
+        TableVisualStyle.columnDividerColor(dark: isDark, increasedContrast: highContrast).setFill()
+        for column in visibleCols where column > 0 {
+            let x = ((colOffsets[column] - dividerWidth / 2) * scale).rounded() / scale
+            CGRect(x: x, y: dirtyRect.minY, width: dividerWidth, height: dirtyRect.height).fill()
+        }
+
         // 高亮当前活动编辑格：克制的语义淡底 + 1.5 pt controlAccentColor 细框（随圆角外框柔和裁剪）。
         if let active = activeEditingCell {
             let rect = cellFrame(row: active.row, column: active.column)
@@ -957,7 +993,7 @@ final class MediaView: NSView, @preconcurrency QLPreviewPanelDataSource {
         var tableScrolls = false
         var tableScrollbarHeight = 0.0
         if !block.columns.isEmpty {
-            let canvas = TableCanvas(block, size: size, math: prepared.math, knowledge: knowledge,
+            let canvas = TableCanvas(block, width: width, size: size, math: prepared.math, knowledge: knowledge,
                                      increasedContrast: increasedContrast, bodyFont: bodyFont, codeFont: codeFont); table = canvas
             tableScrolls = canvas.frame.width > width + 0.5
             tableScrollbarHeight = tableScrolls ? MathTypography.scrollbarHeight(style: scrollerStyle) : 0
@@ -1086,7 +1122,7 @@ final class MediaView: NSView, @preconcurrency QLPreviewPanelDataSource {
         self.renderDark = dark
         self.renderIncreasedContrast = increasedContrast
         self.renderScrollerStyle = scrollerStyle
-        canvas.update(next.block, size: size, math: next.math, knowledge: knowledge,
+        canvas.update(next.block, width: width, size: size, math: next.math, knowledge: knowledge,
                       increasedContrast: increasedContrast, bodyFont: bodyFont, codeFont: codeFont)
         syncSizeFromTableCanvas(notifySizeChange: notifySizeChange)
     }
@@ -1770,7 +1806,13 @@ extension DiagramTextView {
                 return true
             }
             return !selections.contains { selection in
-                selection.length == 0 ? NSLocationInRange(selection.location, item.range) : NSIntersectionRange(selection, item.range).length > 0
+                if selection.length > 0 { return NSIntersectionRange(selection, item.range).length > 0 }
+                if NSLocationInRange(selection.location, item.range) { return true }
+                // 手写表格时，文末管道符后的插入点仍属于末行。已有换行则让下一行正常显示。
+                guard isLivePreviewDocument, isEditable, !item.prepared.block.columns.isEmpty,
+                      selection.location == NSMaxRange(item.range), let text = textStorage?.mutableString,
+                      selection.location == text.length, text.length > 0 else { return false }
+                return text.lineRange(for: selection).length > 0
             }
         }
     }

@@ -1336,18 +1336,14 @@ struct NoteText: NSViewRepresentable {
             view.updateActiveEditingLineRanges(invalidate: true)
             suppressSelection = false
             let selections = view.selectedRanges.map(\.rangeValue)
-            let expanded = Set(view.blocks.filter { block in
-                selections.contains { selection in
-                    selection.length == 0 ? NSLocationInRange(selection.location, block.range)
-                        : NSIntersectionRange(selection, block.range).length > 0
-                }
-            }.map(\.ordinal))
-            if expanded != view.expanded {
+            let expanded = view.expandedDiagrams(in: view.blocks, selections: selections)
+            let diagramChanged = expanded != view.expanded
+            if diagramChanged {
                 suppressSelection = true; view.expanded = expanded; view.install(view.blocks); suppressSelection = false
             }
             if let anchor, view.selectedRange() == NSRange(location: anchor.location, length: 0) {
                 // 围栏折叠改变块高后，TextKit 的旧片段还可能保留上一帧的高度。
-                if previousTypography != view.collapsedTypography {
+                if diagramChanged || previousTypography != view.collapsedTypography {
                     restoreMediaLayoutAnchor(anchor)
                 } else {
                     restoreCaretIfMoved(anchor, in: view)
@@ -1829,7 +1825,13 @@ struct NoteText: NSViewRepresentable {
                     // 预览准备完成时按最新选区判断。正在编辑的图片仍是普通源码行，
                     // 既不改变排版高度，也可以作为其他块异步更新时的光标锚点。
                     let projectedMedia = view.projectedMediaItems(mediaItems)
-                    let replacingRanges = rendered.map(\.range) + projectedMedia.map(\.range) + blockMathRanges
+                    // 在安装前按当前选区判断，避免刚识别的 Mermaid 先折叠一帧又立即展开。
+                    let sourceOnly = view.editsDiagramSource && (debounce || !view.expanded.isEmpty)
+                    let nextExpanded = sourceOnly
+                        ? view.expandedDiagrams(in: rendered, selections: view.selectedRanges.map(\.rangeValue))
+                        : view.expanded
+                    let diagramRanges = rendered.filter { !sourceOnly || !nextExpanded.contains($0.ordinal) }.map(\.range)
+                    let replacingRanges = diagramRanges + projectedMedia.map(\.range) + blockMathRanges
                         + view.collapsedTypography.flatMap(\.hidden)
                     let blocksBefore = view.blocks
                     let previousProjection = Set(view.mediaProjection)
@@ -1839,12 +1841,11 @@ struct NoteText: NSViewRepresentable {
                     let blockHeightsBefore = blocksBefore.map { $0.prepared?.scene.height ?? -1 }
                     let mathHeightsBefore = view.mathViews.map(\.preferredSize.height)
                     let diagramGeometryChangedBefore = rendered.count != blocksBefore.count
-                        || view.expanded != view.installedExpandedSnapshot
+                        || nextExpanded != view.installedExpandedSnapshot
                         || zip(blocksBefore, rendered).contains { old, new in
-                            old.ordinal != new.ordinal
-                                || old.range != new.range
-                                || old.prepared?.scene.height != new.prepared?.scene.height
-                                || old.reason != new.reason
+                            old.ordinal != new.ordinal || old.range != new.range
+                                || ((!sourceOnly || !nextExpanded.contains(new.ordinal))
+                                    && (old.prepared?.scene.height != new.prepared?.scene.height || old.reason != new.reason))
                         }
                     let mediaGeometryChangedBefore = projectedMedia.count != mediaBefore.count
                         || zip(mediaBefore, projectedMedia).contains { old, new in
@@ -1889,6 +1890,7 @@ struct NoteText: NSViewRepresentable {
                         beginLayoutScrollSuppression()
                         defer { endLayoutScrollSuppression() }
                         suppressSelection = true
+                        view.expanded = nextExpanded
                         view.install(rendered)
                         view.installEditingMath(preparedEditingMath, width: width, size: fontSize)
                         suppressSelection = false
@@ -4707,6 +4709,30 @@ final class DiagramTextView: NSTextView {
         }
         onWidthOrThemeChange?()
     }
+    // 只读视图的选择与辅助功能操作仍须保留可交互的图表。
+    fileprivate var editsDiagramSource: Bool { isLivePreviewDocument && isEditable }
+
+    func expandedDiagrams(in diagrams: [NoteDiagram], selections: [NSRange]) -> Set<UInt32> {
+        guard !diagrams.isEmpty else { return [] }
+        // 闭围栏末尾仍在源码行内。只有真正移到下一行才折叠。
+        let active: [NSRange]
+        if editsDiagramSource, let text = textStorage?.mutableString {
+            active = LivePreviewProjection.activeLineRanges(in: text, selections: selections)
+        } else {
+            active = selections
+        }
+        return Set(diagrams.filter { block in
+            active.contains { selection in
+                selection.length == 0 ? NSLocationInRange(selection.location, block.range)
+                    : NSIntersectionRange(selection, block.range).length > 0
+            }
+        }.map(\.ordinal))
+    }
+
+    private func showsDiagramSourceOnly(_ ordinal: UInt32) -> Bool {
+        editsDiagramSource && expanded.contains(ordinal)
+    }
+
     func install(_ blocks: [NoteDiagram]) {
         #if DEBUG
         let started = ProcessInfo.processInfo.systemUptime
@@ -4716,7 +4742,8 @@ final class DiagramTextView: NSTextView {
         lastInstallRestoredDiagramViewport = false
         // 提交时重新取屏幕锚点，避免后台请求期间的主动滚动被旧坐标拉回。
         diagramViewportAnchor = self.blocks.lazy.compactMap { old in
-            guard let next = blocks.first(where: { $0.ordinal == old.ordinal && $0.documentIdentity == old.documentIdentity && $0.sourceStart == old.sourceStart }),
+            guard !self.showsDiagramSourceOnly(old.ordinal),
+                  let next = blocks.first(where: { $0.ordinal == old.ordinal && $0.documentIdentity == old.documentIdentity && $0.sourceStart == old.sourceStart }),
                   next.previous != nil, let view = self.diagramViews[old.ordinal], !view.isHidden,
                   let anchor = view.viewportAnchors().first(where: { anchor in
                       next.prepared?.scene.hitRegions.contains(where: { $0.nodeId == anchor.nodeId }) == true
@@ -4728,10 +4755,15 @@ final class DiagramTextView: NSTextView {
                 + projectedMediaParagraphs
                 + projectedMathParagraphs
                 + collapsedTypography.flatMap(\.hidden)
-        let projectionChanged = diagramStorage?.diagrams != nextProjection
-        let geometryChanged = projectionChanged || installedExpanded != expanded || self.blocks.count != blocks.count || zip(self.blocks, blocks).contains { old, new in
-            old.range != new.range || old.prepared?.scene.height != new.prepared?.scene.height || old.reason != new.reason
+        let previousProjection = diagramStorage?.diagrams ?? []
+        let projectionChanged = previousProjection != nextProjection
+        let blockGeometryChanged = self.blocks.count != blocks.count || zip(self.blocks, blocks).contains { old, new in
+            old.ordinal != new.ordinal || old.range != new.range || (!showsDiagramSourceOnly(new.ordinal)
+                && (old.prepared?.scene.height != new.prepared?.scene.height || old.reason != new.reason))
         }
+        let geometryChanged = projectionChanged || installedExpanded != expanded || blockGeometryChanged
+        let localProjectionChange = editsDiagramSource && projectionChanged
+            && installedExpanded != expanded && !blockGeometryChanged
         let onlyTailHeightChanged = !projectionChanged && installedExpanded == expanded && expanded.isEmpty && self.blocks.count == blocks.count
             && blocks.last.map { $0.prepared != nil && NSMaxRange($0.range) == sourceUTF16Length } == true
             && zip(self.blocks.dropLast(), blocks.dropLast()).allSatisfy { $0.prepared?.scene.height == $1.prepared?.scene.height && $0.reason == $1.reason }
@@ -4801,7 +4833,9 @@ final class DiagramTextView: NSTextView {
             return
         }
         guard let manager = textLayoutManager, let content = manager.textContentManager else { return }
-        if projectionChanged, let storage = (content as? NSTextContentStorage)?.textStorage, storage.length > 0 {
+        if localProjectionChange {
+            invalidatePreviewParagraphs(Array(Set(previousProjection).symmetricDifference(nextProjection)))
+        } else if projectionChanged, let storage = (content as? NSTextContentStorage)?.textStorage, storage.length > 0 {
             // 仅在源码/图之间切换时重建元素，宽度变化复用既有片段。
             content.performEditingTransaction {
                 storage.edited(.editedAttributes, range: NSRange(location: 0, length: storage.length), changeInLength: 0)
@@ -4818,7 +4852,7 @@ final class DiagramTextView: NSTextView {
         if let invalidationStart, let start = content.location(content.documentRange.location, offsetBy: invalidationStart),
            let range = NSTextRange(location: start, end: content.documentRange.endLocation) {
             manager.invalidateLayout(for: range)
-        } else { manager.invalidateLayout(for: content.documentRange) }
+        } else if !localProjectionChange { manager.invalidateLayout(for: content.documentRange) }
         #if DEBUG
         let invalidated = ProcessInfo.processInfo.systemUptime
         #endif
@@ -5105,6 +5139,8 @@ final class DiagramTextView: NSTextView {
             fragment.previewHeight = expandedMathView.preferredSize.height + 12
         }
         guard let block = blocks.first(where: { NSLocationInRange(offset, $0.range) }) else { return }
+        // 编辑 Markdown 图表时只排版源码。独立 .mmd 文件仍在源码下显示图表。
+        guard !showsDiagramSourceOnly(block.ordinal) else { return }
         let head = offset == block.range.location
         if let prepared = block.prepared {
             if expanded.contains(block.ordinal) {
@@ -5119,7 +5155,7 @@ final class DiagramTextView: NSTextView {
         // 末块图的 frame 尚为零时，usage 仍给出完整内容高度；不能因此把文档缩回视口高度。
         let usageHeight = (textLayoutManager?.usageBoundsForTextContainer.maxY ?? 0) + 2 * textContainerInset.height
         let contentHeight: CGFloat
-        if let last = blocks.last, NSMaxRange(last.range) == sourceUTF16Length,
+        if let last = blocks.last, !showsDiagramSourceOnly(last.ordinal), NSMaxRange(last.range) == sourceUTF16Length,
            let view = diagramViews[last.ordinal], view.frame.maxY > 0 {
             // 末块没有后续正文，只需更新图与滚动尺寸，无需重新排版所有原生段落。
             contentHeight = max(view.frame.maxY + textContainerInset.height, usageHeight)
@@ -5671,7 +5707,7 @@ final class DiagramTextView: NSTextView {
             }
             if let block = self.blocks.first(where: { block in
                 if !self.expanded.contains(block.ordinal) { return block.range.location == offset }
-                return block.tailStart == offset
+                return !self.showsDiagramSourceOnly(block.ordinal) && block.tailStart == offset
             }), let view = self.diagramViews[block.ordinal] {
                 visibleDiagrams.insert(block.ordinal)
                 let preview = self.expanded.contains(block.ordinal)

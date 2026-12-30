@@ -608,13 +608,15 @@ enum LivePreviewProjection {
             let mask = SourceStyleMask(rawValue: masks[i])
             return mask.contains(.link) && !mask.containsAny([.wiki, .image])
         }) { s, e in
-            if s >= start + 1 && chars[s - 1] == 0x5B && isInlineMarker(s - 1) {
-                markHide((s - 1)..<s)
-            }
             if e < end && chars[e] == 0x5D && isInlineMarker(e) {
                 var closeEnd = e + 1
                 if closeEnd < end && chars[closeEnd] == 0x28 && isInlineMarker(closeEnd) { // '('
-                    closeEnd = consumeBalancedParentheses(chars: chars, from: closeEnd, end: end, isInlineMarker: isInlineMarker)
+                    // 工具栏插入的空目标仍是草稿。确认目标完整后才一起隐藏两侧标记。
+                    guard let after = consumeBalancedParentheses(
+                        chars: chars, from: closeEnd, end: end, isInlineMarker: isInlineMarker
+                    ), let first = ((closeEnd + 1)..<(after - 1)).first(where: { chars[$0] != 0x20 && chars[$0] != 0x09 }),
+                       !(chars[first] == 0x3C && chars[first + 1] == 0x3E) else { return }
+                    closeEnd = after
                 } else {
                     var probe = closeEnd
                     while probe < end && (chars[probe] == 0x20 || chars[probe] == 0x09) && isInlineMarker(probe) {
@@ -631,6 +633,9 @@ enum LivePreviewProjection {
                     }
                 }
                 markHide(e..<closeEnd)
+            }
+            if s >= start + 1 && chars[s - 1] == 0x5B && isInlineMarker(s - 1) {
+                markHide((s - 1)..<s)
             }
         }
 
@@ -726,7 +731,7 @@ enum LivePreviewProjection {
         from openParen: Int,
         end: Int,
         isInlineMarker: (Int) -> Bool
-    ) -> Int {
+    ) -> Int? {
         var index = openParen + 1
         var depth = 1
         var inAngle = false
@@ -747,7 +752,7 @@ enum LivePreviewProjection {
             }
             index += 1
         }
-        return index
+        return depth == 0 ? index : nil
     }
 
     @MainActor

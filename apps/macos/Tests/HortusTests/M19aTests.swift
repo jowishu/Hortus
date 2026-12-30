@@ -544,6 +544,76 @@ struct M19aTests {
 
     // MARK: - A2.6 GFM 表格 8pt 连续圆角外框裁剪与格内编辑器几何兼容
 
+    private func renderTable(_ canvas: TableCanvas, appearance name: NSAppearance.Name,
+                             background: NSColor) throws -> NSBitmapImageRep {
+        let appearance = try #require(NSAppearance(named: name))
+        canvas.appearance = appearance
+        let width = max(1, Int(ceil(canvas.bounds.width)))
+        let height = max(1, Int(ceil(canvas.bounds.height)))
+        let rep = try #require(NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
+        ))
+        let baseCtx = try #require(NSGraphicsContext(bitmapImageRep: rep))
+        let cg = baseCtx.cgContext
+        cg.saveGState()
+        cg.translateBy(x: 0, y: CGFloat(height))
+        cg.scaleBy(x: 1, y: -1)
+        let flipped = NSGraphicsContext(cgContext: cg, flipped: true)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = flipped
+        appearance.performAsCurrentDrawingAppearance {
+            background.setFill()
+            NSRect(x: 0, y: 0, width: width, height: height).fill()
+            canvas.draw(canvas.bounds)
+        }
+        flipped.flushGraphics()
+        NSGraphicsContext.restoreGraphicsState()
+        cg.restoreGState()
+
+        return rep
+    }
+
+    @Test func tableCanvasColumnDividersSpanHeaderAndBody() async throws {
+        let f = try M15Tests.TableFixture("""
+        | 一 | 二 | 三 |
+        | :--- | ---: | :---: |
+        | 第一列的长文字 | 2 | 3 |
+        | 4 | 5 | 6 |
+
+        Tail
+        """)
+        try await f.ready()
+        let media = try f.firstTableMedia()
+        for dark in [false, true] {
+            for contrast in [false, true] {
+                let canvas = TableCanvas(media.prepared.block, width: 503, size: 15,
+                                         math: media.prepared.math, increasedContrast: contrast)
+                let rep = try renderTable(canvas, appearance: dark ? .darkAqua : .aqua,
+                                          background: NSColor(white: dark ? 0.12 : 1, alpha: 1))
+                for row in 0..<3 {
+                    for column in 1..<3 {
+                        let cell = canvas.cellFrame(row: row, column: column)
+                        let x = Int(cell.minX.rounded())
+                        let y = Int(cell.midY)
+                        // 与同一行的内边距比较，避免表头和斑马纹底色影响判断。
+                        func brightness(_ px: Int) throws -> CGFloat {
+                            try #require(rep.colorAt(x: px, y: y)?.usingColorSpace(.deviceRGB)).brightnessComponent
+                        }
+                        let base = try brightness(x + 5)
+                        let delta = try (x - 1...x + 1).map { px in
+                            let value = try brightness(px)
+                            return dark ? value - base : base - value
+                        }.max() ?? 0
+                        #expect(delta > 0.08, "列分隔线不明显 row=\(row) column=\(column) dark=\(dark) contrast=\(contrast)")
+                    }
+                }
+            }
+        }
+        await f.close()
+    }
+
     @Test func tableCanvasRoundedFrameClipsCornersAndPreservesCellEditorGeometry() async throws {
         #expect(TableVisualStyle.cornerRadius == 8.0)
         #expect(TableVisualStyle.outerBorderWidth == 0.5)
@@ -563,32 +633,8 @@ struct M19aTests {
         let canvas = try #require(media.tableCanvas)
 
         // 1. 离屏像素核验：左上角尖角像素 (0,0) 保持透明/纯画布底色，表头内部保留柔和淡底，杜绝尖角透出
-        let appearance = try #require(NSAppearance(named: .aqua))
-        canvas.appearance = appearance
-        let width = max(1, Int(ceil(canvas.bounds.width)))
-        let height = max(1, Int(ceil(canvas.bounds.height)))
-        let rep = try #require(NSBitmapImageRep(
-            bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
-            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
-            colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0
-        ))
-        let baseCtx = try #require(NSGraphicsContext(bitmapImageRep: rep))
-        let cg = baseCtx.cgContext
-        cg.saveGState()
-        cg.translateBy(x: 0, y: CGFloat(height))
-        cg.scaleBy(x: 1, y: -1)
-        let flipped = NSGraphicsContext(cgContext: cg, flipped: true)
-        NSGraphicsContext.saveGraphicsState()
-        NSGraphicsContext.current = flipped
-        appearance.performAsCurrentDrawingAppearance {
-            NSColor.white.setFill()
-            NSRect(x: 0, y: 0, width: width, height: height).fill()
-            canvas.draw(canvas.bounds)
-        }
-        flipped.flushGraphics()
-        NSGraphicsContext.restoreGraphicsState()
-        cg.restoreGState()
-
+        let rep = try renderTable(canvas, appearance: .aqua, background: .white)
+        let width = rep.pixelsWide
         let cornerColor = try #require(rep.colorAt(x: 0, y: 0)?.usingColorSpace(.deviceRGB))
         let cornerLuma = 0.299 * cornerColor.redComponent + 0.587 * cornerColor.greenComponent + 0.114 * cornerColor.blueComponent
         #expect(cornerLuma > 0.99, "8pt 圆角外框左上角尖角被表头漏涂: luma=\(cornerLuma)")

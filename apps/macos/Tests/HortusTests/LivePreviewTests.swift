@@ -62,6 +62,45 @@ struct LivePreviewTests {
                 "sendClick 未命中自定义拦截，已阻止落入 NSTextView.mouseDown 模态死等 (point=\(point))")
     }
 
+    @Test func linkDraftRemainsVisibleUntilDestinationIsFilled() async throws {
+        let line = "[标题]() 与 [空白](  ) 和 [正常](https://example.org/a_(b))"
+        let f = try EditingTests.Fixture(line + "\n\n结尾")
+        try await ready(f)
+        f.view.setSelectedRange(NSRange(location: f.view.sourceUTF16Length, length: 0))
+        f.layoutHost()
+        let inactive = try paragraphAttributedString(in: f.view, forLineContaining: "标题")
+        #expect(visibleText(inactive) == "[标题]() 与 [空白](  ) 和 正常")
+        f.view.setSelectedRange(NSRange(location: line.utf16.count, length: 0))
+        f.layoutHost()
+        let active = try paragraphAttributedString(in: f.view, forLineContaining: "标题")
+        #expect(visibleText(active) == line)
+        await f.close()
+    }
+
+    @Test func diagramSourceStaysOpenThroughClosingFenceAtEOF() async throws {
+        let source = "开头\n\n```mermaid\nflowchart TD\nA --> B\n```"
+        let f = try EditingTests.Fixture(source)
+        try await ready(f)
+        let view = f.view
+        let block = try #require(view.blocks.first)
+        let diagram = try #require(view.diagramViews[block.ordinal])
+        view.setSelectedRange(NSRange(location: (source as NSString).range(of: "A -->").location, length: 0))
+        f.layoutHost()
+        #expect(view.expanded.contains(block.ordinal))
+        #expect(diagram.isHidden)
+        view.setSelectedRange(NSRange(location: source.utf16.count, length: 0))
+        f.layoutHost()
+        #expect(view.expanded.contains(block.ordinal))
+        #expect(diagram.isHidden)
+        view.insertNewline(nil)
+        try await ready(f)
+        #expect(view.string == source + "\n")
+        #expect(view.selectedRange() == NSRange(location: source.utf16.count + 1, length: 0))
+        #expect(view.expanded.isEmpty)
+        #expect(!diagram.isHidden)
+        await f.close()
+    }
+
     @Test func physicalLinesSurvivePasteUndoAndModeChanges() async throws {
         let source = "标题下面\n\n## 下一节"
         let f = try EditingTests.Fixture(source)

@@ -52,6 +52,55 @@ struct M16Tests {
         try #require(fixture.view.openCollapsedTypography(at: event))
     }
 
+    @Test func softBreakKeepsSeparateEditingLinesAndOneReadingParagraph() async throws {
+        let source = "First body row with **strong text** and 漢字.\nContinuation of the first paragraph.\n\nNext paragraph."
+        let editing = try EditingTests.Fixture(source)
+        let reading = try ReadingTests.Fixture(source)
+        try await ready(editing)
+        try await reading.start()
+        let next = try offset("Continuation", in: source)
+        let displayed = reading.coordinator.displayPosition(source: next)
+        let firstEdit = try fragment(editing.view, at: 0)
+        let nextEdit = try fragment(editing.view, at: next)
+        let firstRead = try fragment(reading.view, at: 0)
+        let nextRead = try fragment(reading.view, at: displayed)
+        #expect(firstEdit.layoutFragmentFrame.minY < nextEdit.layoutFragmentFrame.minY)
+        #expect(firstRead === nextRead)
+        #expect(reading.coordinator.sourcePosition(at: displayed) == next)
+        #expect(editing.view.string == source)
+        await reading.close()
+        await editing.close()
+    }
+
+    @Test func emptyQuoteKeepsCaretStableOnEntryTypingAndUndo() async throws {
+        let source = "> 上文\n> \n> 下文\n\n结尾"
+        let f = try EditingTests.Fixture(source)
+        try await ready(f)
+        let view = f.view
+        try select("结尾", in: view)
+        f.layoutHost()
+        let caret = try offset("> \n", in: source) + 2
+        let before = try fragment(view, at: caret).layoutFragmentFrame
+        view.setSelectedRange(NSRange(location: caret, length: 0))
+        f.layoutHost()
+        let active = try fragment(view, at: caret).layoutFragmentFrame
+        #expect(abs(active.height - before.height) <= 0.5)
+        let y = try #require(view.viewportOffsetForCharacter(at: caret))
+        view.breakUndoCoalescing()
+        view.insertText("输入", replacementRange: view.selectedRange())
+        view.breakUndoCoalescing()
+        try await ready(f)
+        #expect(view.string == "> 上文\n> 输入\n> 下文\n\n结尾")
+        #expect(view.selectedRange() == NSRange(location: caret + 2, length: 0))
+        let after = try #require(view.viewportOffsetForCharacter(at: caret + 2))
+        #expect(abs(after - y) <= 2)
+        view.undoManager?.undo()
+        try await ready(f)
+        #expect(view.string == source)
+        #expect(view.selectedRange() == NSRange(location: caret, length: 0))
+        await f.close()
+    }
+
     @Test func renderedParagraphHeightsAndGapsMatchWithinTwoPoints() async throws {
         let source = """
         ---
@@ -61,7 +110,8 @@ struct M16Tests {
         # Heading One
 
         First body row with **strong text** and 漢字.
-        Continuation of the first paragraph.
+
+        Second body paragraph.
 
         ## Heading Two
 
@@ -94,7 +144,7 @@ struct M16Tests {
         try select("Parking line", in: editing.view)
         editing.layoutHost()
         try await reading.start()
-        let markers = ["---", "# Heading One", "First body", "Continuation", "## Heading Two",
+        let markers = ["---", "# Heading One", "First body", "Second body", "## Heading Two",
                        "- Parent item", "- Nested item", "1. Ordered child", "2. Second child",
                        "- [ ] Task item", "### Heading Three", "> Quoted opening", ">\n> - Quoted",
                        "> - Quoted parent", ">   - Quoted child", "#### Heading Four", "let a", "let b"]

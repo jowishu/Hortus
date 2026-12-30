@@ -12,8 +12,30 @@ final class LinkCompletion {
         let hasCloser: Bool
         let embed: Bool
 
-        var replacement: NSRange {
-            NSRange(location: start + 2, length: caret - start - 2 + (hasCloser ? 2 : 0))
+        // 仅在接受候选时检查同一行内的剩余目标。保留标题、别名和紧随其后的其它链接。
+        func completion(_ target: String, in text: NSString) -> (String, NSRange) {
+            let line = text.lineRange(for: NSRange(location: caret, length: 0))
+            let tail = NSRange(location: caret, length: NSMaxRange(line) - caret)
+            let bracket = text.rangeOfCharacter(from: CharacterSet(charactersIn: "[]"), options: [], range: tail).location
+            var end = caret
+            var suffix = "]]"
+            if bracket != NSNotFound, text.character(at: bracket) == 0x5D {
+                if bracket + 1 < NSMaxRange(line), text.character(at: bracket + 1) == 0x5D {
+                    end = bracket + 2
+                    var escaped = false
+                    for i in caret..<bracket {
+                        let ch = text.character(at: i)
+                        if !escaped && (ch == 0x23 || ch == 0x7C) {
+                            suffix = text.substring(with: NSRange(location: i, length: end - i))
+                            break
+                        }
+                        escaped = !escaped && ch == 0x5C
+                    }
+                } else if bracket == caret {
+                    end += 1
+                }
+            }
+            return (target + suffix, NSRange(location: start + 2, length: end - start - 2))
         }
 
         @MainActor init?(view: DiagramTextView) {
@@ -159,8 +181,8 @@ final class LinkCompletion {
     private func accept(_ row: Int, in view: DiagramTextView) -> Bool {
         guard let request, request == Request(view: view), results.indices.contains(row),
               view.isEditable, !view.compositionActive else { close(); return false }
-        let replacement = results[row].insertTarget + "]]"
-        let range = request.replacement
+        let text = view.textStorage?.mutableString ?? (view.string as NSString)
+        let (replacement, range) = request.completion(results[row].insertTarget, in: text)
         close()
         view.breakUndoCoalescing()
         view.insertText(replacement, replacementRange: range)

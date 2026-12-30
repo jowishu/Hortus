@@ -201,8 +201,23 @@ struct InlineMathTests {
         await fixture.close()
     }
 
-    @Test func nativeBaselineLineHeightCopyAndAccessibility() async throws {
+    @Test func softBreakCopyPreservesDisplayedProseAndMarkdownSourceSeparately() async throws {
         let source = "Normal abc text.\nSame $x^2$ text.\nTall $\\frac{a}{b}$ text.\nNormal abc text.\n\nBefore $$y=2$$ after.\n"
+        let fixture = try ReadingTests.Fixture(source)
+        try await fixture.start(mathService: MathTests.service())
+        let view = fixture.view
+        view.setSelectedRange(NSRange(location: 0, length: view.sourceUTF16Length))
+        view.copy(nil)
+        let displayed = "Normal abc text. Same $x^2$ text. Tall $\\frac{a}{b}$ text. Normal abc text.\n\nBefore\n$$y=2$$\nafter.\n"
+        #expect(NSPasteboard.general.string(forType: .string) == displayed)
+        fixture.coordinator.copyMarkdown()
+        #expect(NSPasteboard.general.string(forType: .string) == source)
+        await fixture.close()
+    }
+
+    @Test func nativeBaselineLineHeightCopyAndAccessibility() async throws {
+        // 用独立段落比较普通行、上标与分式的高度，避免软换行合并后测到其它段落。
+        let source = "Normal abc text.\n\nSame $x^2$ text.\n\nTall $\\frac{a}{b}$ text.\n\nNormal abc text.\n\nBefore $$y=2$$ after.\n"
         let fixture = try ReadingTests.Fixture(source)
         try await fixture.start(mathService: MathTests.service())
         let view = fixture.view
@@ -396,7 +411,7 @@ struct InlineMathTests {
 
     @Test func renderedInkBaselineAndExactSizesAcrossBodySizes() async throws {
         for size in [12.0, 15, 18, 24] {
-            let f = try ReadingTests.Fixture("x $x$\nNormal abc.\nSame $x^2$.\nTall $\\frac{a}{b}$.\nNormal abc.\n")
+            let f = try ReadingTests.Fixture("x $x$\n\nNormal abc.\n\nSame $x^2$.\n\nTall $\\frac{a}{b}$.\n\nNormal abc.\n")
             f.view.appearance = NSAppearance(named: .aqua)
             try await f.start(mathService: MathTests.service(), size: size)
             let formula = try #require(f.view.inlineMathViews.min { $0.attachment.item.range.location < $1.attachment.item.range.location })

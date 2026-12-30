@@ -1341,7 +1341,7 @@ struct M33aTests {
         )
         #expect(wide1320.left == 390 && wide1320.right == 390)
 
-        // 2. 模拟「文件 → 打开文件夹…」在已有窗口 1 时打开第二窗口（初始窄过渡帧 + 残留 .leftMouseUp 事件）
+        // 2. 普通打开复用当前窗口，另建独立窗口覆盖窄过渡帧与残留鼠标事件。
         let fixture = try CloseTests.Fixture()
         defer { fixture.cleanup() }
         let vaultA = fixture.vault
@@ -1379,13 +1379,22 @@ struct M33aTests {
         #expect(abs(split1.splitView.arrangedSubviews[0].frame.width - 304) <= 1.0)
         #expect(abs(split1.splitView.arrangedSubviews[2].frame.width - 304) <= 1.0)
 
-        // 打开第二个文件夹窗口
-        let record2 = try #require(await app.openFolderReturningRecord(vaultB.path))
+        let replacement = try #require(await app.openFolderReturningRecord(vaultB.path, source: record1.workspace))
+        #expect(replacement === record1)
+        #expect(app.vaultController(for: replacement).window === window1)
+        #expect(app.existingFolderWindow(matchingDirectory: vaultB.path) === record1)
+        #expect(app.existingFolderWindow(matchingDirectory: vaultA.path) == nil)
+        #expect(app.records.count == 1)
+
+        // 不指定替换宿主，显式创建第二个窗口，确保后续拖拽确实覆盖跨窗口场景。
+        let record2 = try #require(try await app.openFolderInOpenQueue(vaultA.path, replacing: nil))
         #expect(record2 !== record1)
+        #expect(app.records.count == 2)
         #expect(record2.layout.size == [.left: 304, .right: 304])
 
         // 主窗通常有 900 pt 下限，这里显式模拟过渡窄帧。
         let window2 = try #require(app.vaultController(for: record2).window)
+        #expect(window2 !== window1)
         window2.minSize = .zero
         window2.setFrame(NSRect(x: 80, y: 80, width: 480, height: 560), display: true)
         TestWindowSupport.present(window2)

@@ -22,7 +22,7 @@ struct M15Tests {
         let mathService: MathService
 
         init(_ source: String, path: String = "note.md", fontSize: Double = 15,
-             width: CGFloat = 780, height: CGFloat = 560,
+             width: CGFloat = 780, height: CGFloat = 560, simulateKey: Bool = false,
              mathService: MathService = MathTests.service()) throws {
             self.mathService = mathService
             self.path = path
@@ -56,7 +56,13 @@ struct M15Tests {
             view.autoresizingMask = [.width]
             view.textContainerInset = NSSize(width: 30, height: 24)
             view.minimumDocumentHeightForTesting = 0
-            window = NSWindow(contentRect: scroll.frame, styleMask: [.titled], backing: .buffered, defer: false)
+            if simulateKey {
+                let testWindow = NonIntrusiveTestWindow(contentRect: scroll.frame, styleMask: [.titled], backing: .buffered, defer: false)
+                testWindow.simulatesKeyWindow = true
+                window = testWindow
+            } else {
+                window = NSWindow(contentRect: scroll.frame, styleMask: [.titled], backing: .buffered, defer: false)
+            }
             window.isReleasedWhenClosed = false
             window.contentView = scroll
             scroll.documentView = view
@@ -278,6 +284,210 @@ struct M15Tests {
     }
 
     // MARK: - A2：原地格内编辑、键盘导航、快速连续输入、IME 保护、撤销与只读豁免
+
+    @Test func tablesFillTextColumnAndWrapLongCellsInBothModes() async throws {
+        let token = String(repeating: "VeryLongToken", count: 6)
+        let source = """
+        前文
+
+        | 列 | 值 |
+        | --- | --- |
+        | A | 1 |
+
+        | 链接 | 内容 | 标识 |
+        | --- | --- | --- |
+        | https://example.org/\(token) | 中文\(token) | \(token) |
+
+        后文
+        """
+        func checkTables(_ view: DiagramTextView) throws {
+            let tables = view.mediaViews.filter { $0.tableCanvas != nil }
+            try #require(tables.count == 2)
+            for media in tables {
+                let canvas = try #require(media.tableCanvas)
+                #expect(abs(canvas.frame.width - media.renderWidth) < 0.5)
+                #expect(abs(media.preferredSize.width - media.renderWidth) < 0.5)
+                #expect(media.inspectionTableScrollView == nil)
+                let last = canvas.cellFrame(row: 1, column: canvas.columns.count - 1)
+                #expect(abs(last.maxX - media.renderWidth) < 0.5)
+            }
+            let wrapped = try #require(tables[1].tableCanvas)
+            #expect(wrapped.baseRowHeight(at: 1) > wrapped.baseRowHeight(at: 0) * 2)
+        }
+
+        let f = try TableFixture(source, width: 460)
+        try await f.ready()
+        try checkTables(f.view)
+        let media = try f.firstTableMedia()
+        try f.clickCell(media: media, row: 1, column: 1)
+        let editor = f.view.tableEditor.cellEditor
+        let draft = "长内容" + token
+        editor.insertText(draft, replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        let canvas = try #require(media.tableCanvas)
+        #expect(editor.frame == canvas.cellFrame(row: 1, column: 1))
+        #expect(editor.frame.height > canvas.baseRowHeight(at: 0))
+        #expect(f.window.firstResponder === editor)
+        #expect(editor.string == draft)
+        editor.insertBacktab(nil)
+        #expect(f.view.string.contains(draft))
+        #expect(abs(canvas.frame.width - media.renderWidth) < 0.5)
+        f.view.tableEditor.performAction(.insertColumnRight)
+        #expect(canvas.columns.count == 3)
+        #expect(abs(canvas.frame.width - media.renderWidth) < 0.5)
+        f.view.tableEditor.performAction(.deleteColumn)
+        #expect(canvas.columns.count == 2)
+        #expect(abs(canvas.frame.width - media.renderWidth) < 0.5)
+        await f.close()
+
+        let reading = try ReadingTests.Fixture(source)
+        try await reading.start()
+        reading.editing.window.setContentSize(NSSize(width: 460, height: 540))
+        reading.editing.layoutHost()
+        reading.coordinator.refresh(force: true)
+        try await reading.ready()
+        try checkTables(reading.view)
+        await reading.close()
+    }
+
+    @Test func cellBoundarySourceAtDocumentEndWaitsForNewline() async throws {
+        let source = "正文\n\n| 名称 | 数值 |\n| --- | --- |\n| 示例 | 10 |"
+        let f = try TableFixture(source)
+        try await f.ready()
+        let view = f.view
+        try #require(view.mediaProjection.count == 1)
+        view.setSelectedRange(NSRange(location: source.utf16.count - 1, length: 0))
+        #expect(view.mediaProjection.isEmpty)
+        view.setSelectedRange(NSRange(location: source.utf16.count, length: 0))
+        f.layoutHost()
+        #expect(view.mediaProjection.isEmpty)
+        view.insertNewline(nil)
+        try await f.ready()
+        #expect(view.string == source + "\n")
+        #expect(view.selectedRange() == NSRange(location: source.utf16.count + 1, length: 0))
+        #expect(view.mediaProjection.count == 1)
+        await f.close()
+    }
+
+    @Test(arguments: [false, true])
+    func wrappedChineseCaretStaysInsideEditingCell(composing: Bool) async throws {
+        let source = "正文\n\n| yi | er | san |\n| --- | --- | --- |\n| 1 | 2 | 3 |\n| 4 | 5 | 6 |\n\n结尾"
+        let f = try TableFixture(source, width: 854, simulateKey: true)
+        try await f.ready()
+        let media = try f.firstTableMedia()
+        let canvas = try #require(media.tableCanvas)
+        try f.clickCell(media: media, row: 1, column: 0)
+        let editor = f.view.tableEditor.cellEditor
+        editor.setSelectedRange(NSRange(location: 1, length: 0))
+        let layout = try #require(editor.layoutManager)
+        let container = try #require(editor.textContainer)
+        func checkCaret(_ phase: String) throws {
+            layout.ensureLayout(for: container)
+            let index = editor.selectedRange().location - 1
+            try #require(index >= 0 && index < editor.string.utf16.count)
+            let glyph = layout.glyphIndexForCharacter(at: index)
+            let line = layout.lineFragmentUsedRect(forGlyphAt: glyph, effectiveRange: nil)
+                .offsetBy(dx: editor.textContainerInset.width, dy: editor.textContainerInset.height)
+            let rect = editor.firstRect(forCharacterRange: editor.selectedRange(), actualRange: nil)
+            let caret = editor.convert(f.window.convertFromScreen(rect), from: nil)
+            // firstRect 有可能已正确，但 AppKit 实际绘制的光标仍偏移了一整行。
+            let indicator = try #require(editor.subviews.compactMap { $0 as? NSTextInsertionIndicator }.first)
+            let cell = canvas.cellFrame(row: 1, column: 0)
+            #expect(abs(editor.frame.maxY - cell.maxY) < 1)
+            for position in [caret, indicator.frame] {
+                #expect(position.height > 0)
+                #expect(abs(position.midY - line.midY) <= 1, "\(phase) \(position) \(line)")
+                let inTable = editor.convert(position, to: canvas)
+                #expect(inTable.minY >= cell.minY && inTable.maxY <= cell.maxY, "\(phase) \(inTable) \(cell)")
+            }
+        }
+        let notFound = NSRange(location: NSNotFound, length: 0)
+        if !composing {
+            let initialHeight = editor.frame.height
+            for i in 1...24 {
+                editor.insertText("哈", replacementRange: notFound)
+                try checkCaret("typed \(i)")
+                f.layoutHost()
+                try checkCaret("layout \(i)")
+                if editor.frame.height > initialHeight + 1 {
+                    try await Task.sleep(for: .milliseconds(80))
+                    try checkCaret("first wrap \(i)")
+                    break
+                }
+            }
+            #expect(editor.frame.height > initialHeight + 1)
+            await f.close()
+            return
+        }
+        for i in 1...5 {
+            let pinyin = "honghonghuohuohuanghuanghuhu"
+            editor.setMarkedText(pinyin, selectedRange: NSRange(location: pinyin.utf16.count, length: 0), replacementRange: notFound)
+            f.layoutHost()
+            try checkCaret("marked \(i)")
+            editor.insertText("红红火火恍恍惚惚哈哈", replacementRange: notFound)
+            try checkCaret("commit \(i)")
+            try await Task.sleep(for: .milliseconds(30))
+            f.layoutHost()
+            try checkCaret("settled \(i)")
+        }
+        #expect(f.window.firstResponder === editor)
+        let committed = "1" + String(repeating: "红红火火恍恍惚惚哈哈", count: 5)
+        #expect(editor.string == committed)
+        let marked = String(repeating: "pinyin", count: 10)
+        editor.setMarkedText(marked, selectedRange: NSRange(location: marked.utf16.count, length: 0), replacementRange: notFound)
+        #expect(editor.bounds.minY > 0)
+        editor.finishComposition(discardMarked: true)
+        f.layoutHost()
+        #expect(editor.bounds.minY == 0)
+        #expect(editor.string == committed)
+        try checkCaret("cancel")
+        await f.close()
+    }
+
+    @Test func cellBoundaryArrowsAndMarkedLinkDraft() async throws {
+        let source = "正文\n\n| 名称 | 数值 |\n| --- | --- |\n| 示例 | 10 |\n\n结尾\n"
+        let f = try TableFixture(source)
+        try await f.ready()
+        let media = try f.firstTableMedia()
+        try f.clickCell(media: media, row: 1, column: 0)
+        let editor = f.view.tableEditor.cellEditor
+        let initialHeight = editor.frame.height
+        let marked = String(repeating: "pinyin ", count: 40)
+        editor.setMarkedText(marked, selectedRange: NSRange(location: marked.utf16.count, length: 0),
+                             replacementRange: NSRange(location: 0, length: editor.string.utf16.count))
+        editor.insertTab(nil)
+        editor.moveRight(nil)
+        #expect(editor.hasMarkedText())
+        #expect(f.view.string == source)
+        #expect(abs(editor.frame.height - initialHeight) < 1)
+        #expect(editor.bounds.minY > 0)
+        let link = "[[笔记|别名😀]]"
+        editor.insertText(link, replacementRange: NSRange(location: NSNotFound, length: 0))
+        #expect(editor.string == link)
+        #expect(editor.bounds.minY == 0)
+        editor.moveLeft(nil)
+        #expect(editor.selectedRange().location == link.utf16.count - 1)
+        #expect(f.view.string == source)
+        editor.moveRight(nil)
+        editor.moveRight(nil)
+        #expect(f.view.tableEditor.session?.activeCell == TableCellCoord(row: 1, column: 1))
+        #expect(editor.selectedRange() == NSRange(location: 0, length: 0))
+        #expect(f.view.string.contains("[[笔记\\|别名😀]]"))
+        editor.moveLeft(nil)
+        #expect(f.view.tableEditor.session?.activeCell == TableCellCoord(row: 1, column: 0))
+        #expect(editor.selectedRange() == NSRange(location: editor.string.utf16.count, length: 0))
+        #expect(f.window.firstResponder === editor)
+
+        // 宿主临时拒绝写入时，换格不能覆盖草稿。
+        editor.insertText("草稿", replacementRange: editor.selectedRange())
+        f.view.isEditable = false
+        editor.insertTab(nil)
+        #expect(f.view.tableEditor.session?.activeCell == TableCellCoord(row: 1, column: 0))
+        #expect(editor.string.hasSuffix("草稿"))
+        f.view.isEditable = true
+        editor.insertTab(nil)
+        #expect(f.view.string.contains("草稿"))
+        await f.close()
+    }
 
     @Test func clickCellKeyboardNavigationAutoAddRowAndExit() async throws {
         let source = "上方正文\n\n| 名称 | 数值 |\n| :--- | ---: |\n| 样本一 | 10 |\n\n下方正文\n"

@@ -447,6 +447,17 @@ enum MacTypography {
         return NSRange(location: start, length: listEnd - start)
     }
 
+    /// 空引用在阅读模式只剩换行，在编辑模式还含有标记。两者都使用正文行距且不叠加段后距。
+    @MainActor
+    private static func blankLineAttributes(_ styling: SourceStyling) -> [NSAttributedString.Key: Any] {
+        var attributes = styling.style(0)
+        if let style = (attributes[.paragraphStyle] as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle {
+            style.paragraphSpacing = 0
+            attributes[.paragraphStyle] = style
+        }
+        return attributes
+    }
+
     /// 为最终显示段落补齐列表分级缩进、无序层级符号（阅读态等长替换）、悬挂对齐、任务复选框矢量展示、Callout 标题图标留白以及空行段距收口。
     @MainActor
     static func applyParagraphLayout(
@@ -484,13 +495,7 @@ enum MacTypography {
                     .paragraphStyle: PlainTextStyling.paragraphStyle(fontSize: fontSize),
                 ], range: NSRange(location: 0, length: updated.length))
             } else {
-                // 两种视图的空行沿用正文行距和基线，输入首字时保持位置，空行不再叠加段后距。
-                var attributes = styling.style(0)
-                if let style = (attributes[.paragraphStyle] as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle {
-                    style.paragraphSpacing = 0
-                    attributes[.paragraphStyle] = style
-                }
-                updated.addAttributes(attributes, range: NSRange(location: 0, length: updated.length))
+                updated.addAttributes(blankLineAttributes(styling), range: NSRange(location: 0, length: updated.length))
             }
             return updated
         }
@@ -513,14 +518,16 @@ enum MacTypography {
         let calloutTailIndent: CGFloat = inCallout ? -12 : 0
         if !styleMask.containsAny([.codeBlock, .frontmatter, .callout]),
            !inCallout,
-           raw.character(at: 0) == 0x2060 || isQuote,
+           raw.character(at: 0) == 0x2060 || raw.character(at: 0) == 0x3E || isQuote,
            let documentText, NSMaxRange(range) <= documentText.length {
             let rawLine = documentText.substring(with: range)
             if MacTextUtilities.isEmptyQuoteLine(rawLine) {
                 let updated = NSMutableAttributedString(attributedString: source)
-                let emptyFont = AppFonts.bodyFont(family: styling.bodyFontFamily, size: fontSize)
-                updated.addAttributes([.font: emptyFont, .paragraphStyle: NSParagraphStyle.default],
-                                      range: NSRange(location: 0, length: updated.length))
+                var attributes = blankLineAttributes(styling)
+                // 保留活动行的引用标记颜色及源码样式。
+                attributes.removeValue(forKey: .foregroundColor)
+                attributes.removeValue(forKey: .sourceStyle)
+                updated.addAttributes(attributes, range: NSRange(location: 0, length: updated.length))
                 return updated
             }
         }

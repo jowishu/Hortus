@@ -78,6 +78,14 @@ final class DiagramScrollView: NSScrollView {
     /// 未排布时 bounds 为零；120 只是稳定下限，不能当作布局就绪信号。
     var hasSettledWidth: Bool { bounds.width > 0.5 }
 
+    override func setFrameSize(_ newSize: NSSize) {
+        // NSClipView 会在子视图收到尺寸变化之前调整滚动位置，必须先采集旧视口。
+        if abs(newSize.width - frame.width) > 0.25, hasSettledWidth {
+            (documentView as? DiagramTextView)?.editingCoordinator?.willChangeEditorWidth()
+        }
+        super.setFrameSize(newSize)
+    }
+
     override func tile() {
         super.tile()
         synchronizeDocumentWidth()
@@ -95,6 +103,7 @@ final class DiagramScrollView: NSScrollView {
     override func layout() {
         super.layout()
         synchronizeDocumentWidth()
+        (documentView as? DiagramTextView)?.editingCoordinator?.didLayoutEditorWidth()
     }
 
     private func synchronizeDocumentWidth() {
@@ -273,6 +282,7 @@ struct NoteText: NSViewRepresentable {
         private var outlineScrollObserver: NSObjectProtocol?
         private var endLiveScrollObserver: NSObjectProtocol?
         private var userLiveScrolling = false
+        private var widthAnchor: (location: Int, offset: CGFloat)?
         private var interactionGeneration: UInt64 = 0
         private var pendingEditMayTouchRichSyntax = false
         private var outlineScrollTask: Task<Void, Never>?
@@ -470,7 +480,8 @@ struct NoteText: NSViewRepresentable {
             }
             view.onWidthOrThemeChange = { [weak self] in
                 guard let self else { return }
-                self.scheduleStyles(force: true)
+                // 宽度由 TextKit 负责折行。仅在主题、字体或正文真实变化时刷新语法样式。
+                self.scheduleStyles()
                 self.schedule()
                 if self.pendingInitialAnchor != nil && !self.appliedInitialAnchorOnce {
                     self.applyPendingInitialAnchorIfReady()
@@ -856,6 +867,7 @@ struct NoteText: NSViewRepresentable {
             cancelPendingInitialAnchor()
         }
         private func cancelPendingInitialAnchor() {
+            widthAnchor = nil
             pendingInitialAnchor = nil
             awaitingInitialStyles = false
             awaitingInitialMedia = false
@@ -1123,6 +1135,31 @@ struct NoteText: NSViewRepresentable {
             return captureVisibleAnchor(in: view, excluding: ranges)
         }
 
+        // 侧栏连拖期间可能连续收到多个宽度变化，保留折行前的第一个可见位置。
+        func willChangeEditorWidth() {
+            guard widthAnchor == nil, let view, view.isEditable, !view.isReading,
+                  !view.tableEditor.isActive, let anchor = captureMediaLayoutAnchor(excluding: []),
+                  anchor.location > 0 || view.effectiveVisibleRect.minY > 0.5 else { return }
+            widthAnchor = anchor
+            let token = initialAnchorToken
+            // TextKit 会在当前布局结束后修正估算高度。随后只校准一次，交互或换文档会取消。
+            DispatchQueue.main.async { [weak self] in
+                guard let self, initialAnchorToken == token else { return }
+                defer { widthAnchor = nil }
+                guard let anchor = widthAnchor, let view = self.view else { return }
+                if let offset = view.viewportOffsetForCharacter(at: anchor.location),
+                   abs(offset - anchor.offset) <= 0.5 { return }
+                didLayoutEditorWidth()
+            }
+        }
+
+        func didLayoutEditorWidth() {
+            guard let anchor = widthAnchor, let view, !isSuppressingLayoutScroll,
+                  !view.compositionActive, !view.isReading, pendingInitialAnchor == nil,
+                  anchor.location <= view.sourceUTF16Length else { return }
+            restoreMediaLayoutAnchor(anchor)
+        }
+
         func restoreMediaLayoutAnchor(_ anchor: (location: Int, offset: CGFloat)) {
             guard let view, !loading, !userLiveScrolling else { return }
             beginLayoutScrollSuppression()
@@ -1332,6 +1369,7 @@ struct NoteText: NSViewRepresentable {
 
         func textViewDidChangeSelection(_ notification: Notification) {
             guard !suppressSelection, !suppress, !loading, view?.compositionActive == false else { return }
+            if widthAnchor != nil { cancelPendingInitialAnchor() }
             if let anchor = pendingInitialAnchor, !applyingInitialAnchor, let view {
                 let expected = NSRange(location: min(anchor.location, view.sourceUTF16Length),
                                        length: min(anchor.length, max(0, view.sourceUTF16Length - min(anchor.location, view.sourceUTF16Length))))
@@ -3313,7 +3351,17 @@ final class DiagramTextView: NSTextView {
     private var diagramViewportAnchor: (ordinal: UInt32, nodeID: String, screen: ScenePoint)?
     private(set) var lastInstallRestoredDiagramViewport = false
     var sourceTypingAttributes: [NSAttributedString.Key: Any]?
-    weak var sourceStyling: SourceStyling?
+    weak var sourceStyling: SourceStyling? {
+        didSet { updateFontLeading() }
+    }
+
+    private func updateFontLeading() {
+        guard let manager = textLayoutManager else { return }
+        // 混排正文已按字体统一预留行高，避免系统再按该行实际字形追加不同的 leading。
+        let native = sourceMode || !isMarkdownDocument
+            || AppFonts.bodyFontAvailability(family: ReadingColumnLayout.writing.chineseFont) != .installed
+        if manager.usesFontLeading != native { manager.usesFontLeading = native }
+    }
     override var typingAttributes: [NSAttributedString.Key: Any] {
         get { compositionActive ? super.typingAttributes : sourceTypingAttributes ?? super.typingAttributes }
         set { super.typingAttributes = compositionActive ? newValue : sourceTypingAttributes ?? newValue }
@@ -3751,6 +3799,7 @@ final class DiagramTextView: NSTextView {
         MacTextUtilities.increasedContrast(for: self, override: contrastForInspection)
     }
     @objc private func writingChanged() {
+        updateFontLeading()
         guard !isEmbedded else { return }
         needsLayout = true
         if isReading {
@@ -3808,7 +3857,7 @@ final class DiagramTextView: NSTextView {
     private var installedExpanded: Set<UInt32> = []
     var installedExpandedSnapshot: Set<UInt32> { installedExpanded }
     private(set) var activeEditingLineRanges: [NSRange] = []
-    // 记录当前实时预览会话中文末手动输入的换行符位置（UTF-16），与选区和可见范围无关。
+    // 记录本次实时预览中手动分行的换行符末位（UTF-16），与选区和可见范围无关。
     // 只影响显示，保留原文中已有软换行的合段规则。
     fileprivate(set) var typedLineBreaks = IndexSet()
 
@@ -3820,13 +3869,28 @@ final class DiagramTextView: NSTextView {
             let delta = edited.length - original.length
             if delta != 0 { typedLineBreaks.shift(startingAt: end, by: delta) }
         }
-        guard original.length == 0, edited.length > 0, NSMaxRange(edited) == text.length else { return }
+        guard edited.length > 0 else { return }
+        let end = NSMaxRange(edited)
+        // 回车后输入首字会让 Markdown 把刚插入的换行识别为软换行。正文中间也要保留它。
         if replacement == "\n" || replacement == "\r" || replacement == "\r\n" {
-            typedLineBreaks.insert(text.length - 1)
-        } else if edited.location > 0, !replacement.contains(where: \.isNewline) {
-            // 打开时文档可能已经以空行结尾，首字输入后才会出现可合并的软换行。
-            let previous = text.character(at: edited.location - 1)
-            if previous == 10 || previous == 13 { typedLineBreaks.insert(edited.location - 1) }
+            typedLineBreaks.insert(end - 1)
+            return
+        }
+
+        // 在已有空行输入时，左右两处换行都可能变成软换行。只检查插入点两侧，
+        // 避免改变普通段落行首编辑、合段删除及多行粘贴的原有排版。
+        guard original.length == 0 else { return }
+        let start = edited.location
+        func isBreak(_ index: Int) -> Bool {
+            let unit = text.character(at: index)
+            return unit == 10 || unit == 13
+        }
+        guard (start == 0 || isBreak(start - 1)), (end == text.length || isBreak(end)),
+              !replacement.contains(where: \.isNewline) else { return }
+        if start > 0 { typedLineBreaks.insert(start - 1) }
+        if end < text.length {
+            let crlf = text.character(at: end) == 13 && end + 1 < text.length && text.character(at: end + 1) == 10
+            typedLineBreaks.insert(crlf ? end + 1 : end)
         }
     }
 
@@ -3836,7 +3900,7 @@ final class DiagramTextView: NSTextView {
     private var updatingActiveLines = false
     private var settingMarked = false
     var compositionActive: Bool { settingMarked || hasMarkedText() }
-    var sourceMode = false
+    var sourceMode = false { didSet { updateFontLeading() } }
     var codeCopyButtons: [Int: CodeBlockCopyButton] = [:]
     private(set) var codeLanguageFields: [Int: CodeBlockLanguageField] = [:]
     var pendingExpandedCodeBlock: (oldRange: NSRange, newBlock: EditingTypography.Block)?
@@ -4707,6 +4771,7 @@ final class DiagramTextView: NSTextView {
         #endif
         if changed {
             lastStableContentWidth = stableWidth
+            needsLayout = true
             #if DEBUG && HORTUS_DEBUG_INSPECTION
             DiagramInspection.recordScrollStability(event: "stable_width", view: self,
                                                      details: ["stable_width": stableWidth])

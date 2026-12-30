@@ -226,6 +226,47 @@ struct EditingTests {
         }
     }
 
+    @Test(arguments: [120, 720])
+    func sidebarResizeKeepsEditingViewport(_ count: Int) async throws {
+        let paragraph = String(repeating: "正文随侧栏宽度自动折行，Hello Markdown。", count: 5)
+        let source = (1...count).map { "第\($0)段 \(paragraph)" }.joined(separator: "\n\n")
+        let f = try Fixture(source)
+        let view = f.view
+        view.minimumDocumentHeightForTesting = 0
+        try await f.ready()
+        let target = "第\(count - 31)段"
+        let caret = NSRange(location: (source as NSString).range(of: target).location + 50, length: 0)
+        view.setSelectedRange(caret)
+        f.layoutHost()
+        view.restoreViewportAnchor(location: caret.location, offset: 208)
+        f.layoutHost()
+        let offset = try #require(view.viewportOffsetForCharacter(at: caret.location))
+        for width: CGFloat in [620, 500, 675, 940, 1080, 760] {
+            f.window.setContentSize(NSSize(width: width, height: 540))
+            f.layoutHost()
+            try await f.ready()
+            let line = try #require(view.characterLineRect(at: caret.location))
+            let actual = line.minY - view.effectiveVisibleRect.minY
+            #expect(abs(actual - offset) < 3, "width \(width) offset \(actual) expected \(offset) scroll \(view.effectiveVisibleRect.minY)")
+            #expect(view.selectedRange() == caret)
+        }
+        // 用户把光标滚出屏幕后，拖动侧栏应保留正在看的段落。
+        let other = (source as NSString).range(of: "第50段").location
+        view.restoreViewportAnchor(location: other, offset: 0)
+        f.layoutHost()
+        let anchor = try #require(view.visibleViewportAnchor())
+        #expect(view.viewportOffsetForCharacter(at: caret.location) == nil)
+        for width: CGFloat in [680, 625, 570, 515] {
+            f.window.setContentSize(NSSize(width: width, height: 540))
+        }
+        try await f.ready()
+        let visible = try #require(view.characterLineRect(at: anchor.location))
+        #expect(abs(visible.minY - view.effectiveVisibleRect.minY - anchor.offset) < 3)
+        #expect(view.selectedRange() == caret)
+        #expect(!f.document.dirty)
+        await f.close()
+    }
+
     @Test func continuousTypingAtEndOfRichNoteKeepsViewportStable() async throws {
         let section = "## 小节\n\n$a+b$ 公式\n\n$$\nx=y\n$$\n\n"
             + String(repeating: "正文 **示例**\n连续文字\n\n- 甲\n- 乙\n\n", count: 4)

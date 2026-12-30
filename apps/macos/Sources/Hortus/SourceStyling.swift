@@ -459,6 +459,7 @@ enum MacTypography {
         availableWidth: CGFloat,
         documentText: NSString? = nil,
         isLivePreview: Bool = true,
+        followsTypedBreak: Bool = false,
         sourceMode: Bool = false,
         dark: Bool = false,
         increasedContrast: Bool = false
@@ -485,8 +486,13 @@ enum MacTypography {
                 ], range: NSRange(location: 0, length: updated.length))
             } else {
                 let emptyFont = AppFonts.bodyFont(family: styling.bodyFontFamily, size: fontSize)
-                updated.addAttributes([.font: emptyFont, .paragraphStyle: NSParagraphStyle.default],
-                                      range: NSRange(location: 0, length: updated.length))
+                // 手动回车后空行与首字使用相同的行距，避免输入时光标下移一个行距。
+                let full = NSRange(location: 0, length: updated.length)
+                if followsTypedBreak {
+                    updated.addAttributes(styling.style(0), range: full)
+                } else {
+                    updated.addAttributes([.font: emptyFont, .paragraphStyle: NSParagraphStyle.default], range: full)
+                }
             }
             return updated
         }
@@ -2450,7 +2456,21 @@ final class SourceStyling {
         } else {
             result.removeValue(forKey: .obliqueness)
         }
-        result[.paragraphStyle] = MacTypography.paragraphStyle(for: mask, fontSize: fontSize)
+        let paragraph = MacTypography.paragraphStyle(for: mask, fontSize: fontSize)
+        if !styleMask.containsAny([.code, .blockCodeOrMeta]),
+           let family = ReadingColumnLayout.writing.chineseFont,
+           AppFonts.bodyFontAvailability(family: family) == .installed {
+            let chinese = AppFonts.bodyFont(family: family, size: resolvedSize, weight: weight, italic: isItalic)
+            let metrics = AppFonts.MixedLineMetrics(resolvedFont, chinese)
+            // 不设最大高度，行内公式、附件和更高的回退字形仍能撑开所在行。
+            paragraph.minimumLineHeight = metrics.height
+            let offset = metrics.layoutOffset(for: resolvedFont)
+            if offset != 0 { result[.baselineOffset] = offset }
+            result[AppFonts.MixedLineMetrics.drawingOffset] = AppFonts.MixedLineMetrics.latinDrawingOffset(
+                latin: resolvedFont, chinese: chinese
+            )
+        }
+        result[.paragraphStyle] = paragraph
         attributes[mask] = result
         return result
     }

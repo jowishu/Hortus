@@ -135,6 +135,8 @@ final class DiagramContentStorage: NSTextContentStorage, @preconcurrency NSTextC
                 availableWidth: view.layoutContentWidth,
                 documentText: documentText,
                 isLivePreview: useLivePreview,
+                followsTypedBreak: view.isLivePreviewDocument && range.location > 0
+                    && view.typedLineBreaks.contains(range.location - 1),
                 sourceMode: view.sourceMode,
                 dark: dark,
                 increasedContrast: increasedContrast

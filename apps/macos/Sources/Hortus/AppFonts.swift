@@ -213,6 +213,39 @@ enum AppFonts {
         return ranges
     }
 
+    // TextKit 以整点计算字形的上伸和下伸。两种字体共用同一组边界，
+    // 使首个汉字出现前后插入点和后续行都不需要重新定位。
+    struct MixedLineMetrics {
+        // TextKit 用 NSBaselineOffset 计算行框，Core Text 绘制时优先使用 CTBaselineOffset。
+        static let drawingOffset = NSAttributedString.Key(kCTBaselineOffsetAttributeName as String)
+        let height: CGFloat
+        let descent: CGFloat
+
+        init(_ first: NSFont, _ second: NSFont) {
+            descent = max(-first.descender, -second.descender).rounded()
+            height = max(first.ascender, second.ascender).rounded() + descent
+        }
+
+        func layoutOffset(for font: NSFont) -> CGFloat {
+            -descent - font.descender.rounded()
+        }
+
+        // 以无下伸部的小写圆体字母和方框汉字为参照。只在样式缓存未命中时测量，
+        // 不随行内单词改变基线，让 g、p、y 等字母自然下伸。
+        static func latinDrawingOffset(latin: NSFont, chinese: NSFont) -> CGFloat {
+            func bottom(_ unit: UniChar, in font: NSFont) -> CGFloat? {
+                var character = unit
+                var glyph: CGGlyph = 0
+                guard CTFontGetGlyphsForCharacters(font, &character, &glyph, 1) else { return nil }
+                let bounds = CTFontGetBoundingRectsForGlyphs(font, .horizontal, &glyph, nil, 1)
+                return bounds.isEmpty ? nil : bounds.minY
+            }
+            guard let han = bottom(0x7530, in: chinese), // 田
+                  let roman = bottom(0x006F, in: latin) else { return 0 } // o
+            return han - roman
+        }
+    }
+
     static func applyChineseFont(to text: NSMutableAttributedString, range: NSRange, family: String?,
                                  size: CGFloat, weight: NSFont.Weight = .regular, italic: Bool = false) {
         guard let family, range.length > 0 else { return }
@@ -220,8 +253,20 @@ enum AppFonts {
         let spans = chineseRanges(in: fragment, offset: range.location)
         guard !spans.isEmpty, bodyFontAvailability(family: family) == .installed else { return }
         let font = bodyFont(family: family, size: size, weight: weight, italic: italic)
+        let base = text.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont
+        let metrics = base.map { MixedLineMetrics($0, font) }
         for span in spans {
             text.addAttribute(.font, value: font, range: span)
+            if let metrics {
+                let offset = metrics.layoutOffset(for: font)
+                if offset != 0 {
+                    text.addAttribute(.baselineOffset, value: offset, range: span)
+                    text.addAttribute(MixedLineMetrics.drawingOffset, value: 0.0, range: span)
+                } else {
+                    text.removeAttribute(.baselineOffset, range: span)
+                    text.removeAttribute(MixedLineMetrics.drawingOffset, range: span)
+                }
+            }
             if italic {
                 if hasItalicTrait(font) { text.removeAttribute(.obliqueness, range: span) }
                 else { text.addAttribute(.obliqueness, value: 0.12, range: span) }

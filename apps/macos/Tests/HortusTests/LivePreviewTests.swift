@@ -136,6 +136,59 @@ struct LivePreviewTests {
         await f.close()
     }
 
+    @Test func proseTypingBeforeHeadingKeepsNewLineFromFirstKeystroke() async throws {
+        let intro = "## 3.1 整体设计\n\n请求到达 tokenizer 后，执行以下步骤："
+        let suffix = "\n\n## 调度设计"
+        let f = try EditingTests.Fixture(intro + suffix)
+        try await ready(f)
+        let view = f.view
+        let end = intro.utf16.count
+        let implicit = NSRange(location: NSNotFound, length: 0)
+        view.setSelectedRange(NSRange(location: end, length: 0))
+        view.insertNewline(nil)
+        try await ready(f)
+        func y(_ position: Int) -> CGFloat {
+            view.firstRect(forCharacterRange: NSRange(location: position, length: 0), actualRange: nil).minY
+        }
+        let newLine = y(end + 1)
+        #expect(newLine < y(end - 1))
+        var expected = intro + "\n"
+        for part in ["1", ".", "方大化工"] {
+            if part == "方大化工" {
+                view.setMarkedText("fang", selectedRange: NSRange(location: 4, length: 0), replacementRange: implicit)
+                #expect(view.hasMarkedText())
+                #expect(abs(y(view.markedRange().location) - newLine) <= 1)
+            }
+            view.insertText(part, replacementRange: implicit)
+            expected += part
+            try await ready(f)
+            #expect(view.selectedRange() == NSRange(location: expected.utf16.count, length: 0))
+            #expect(abs(y(view.selectedRange().location) - newLine) <= 1)
+            #expect(view.string == expected + suffix)
+        }
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        try await ready(f)
+        #expect(y(end + 1) < y(end - 1))
+        #expect(try await f.text() == expected + suffix)
+        await f.close()
+    }
+
+    @Test func proseTypingIntoBlankLinePreservesBothBoundaries() async throws {
+        let f = try EditingTests.Fixture("前文\n\n后文")
+        try await ready(f)
+        let view = f.view
+        view.setSelectedRange(NSRange(location: 3, length: 0))
+        view.insertText("中间", replacementRange: view.selectedRange())
+        try await ready(f)
+        func y(_ index: Int) -> CGFloat {
+            view.firstRect(forCharacterRange: NSRange(location: index, length: 0), actualRange: nil).minY
+        }
+        #expect(y(0) > y(3))
+        #expect(y(3) > y(6))
+        #expect(try await f.text() == "前文\n中间\n后文")
+        await f.close()
+    }
+
     @Test func proseTypingOnSuccessiveFinalLinesKeepsCaretBelowPreviousText() async throws {
         var expected = "## 标题\n\n// TODO:\n\nhh"
         let f = try EditingTests.Fixture(expected)
@@ -705,6 +758,119 @@ struct LivePreviewTests {
     }
 
     // MARK: - A2-⑥：中文 IME 组合输入期间不破坏 markedRange() 与提交
+
+    // 行框和插入点一致时字形仍可能错位，直接检查 TextKit 实际绘制的底边。
+    @Test(arguments: [15.0, 16.0, 20.0])
+    func mixedBodyGlyphsAlignAcrossScripts(_ size: Double) async throws {
+        let saved = ReadingColumnLayout.writing
+        defer { ReadingColumnLayout.writing = saved }
+        ReadingColumnLayout.writing.chineseFont = "PingFang SC"
+        let source = "KVCache 重用 Prefill"
+        let f = try EditingTests.Fixture(source)
+        try await ready(f)
+        f.coordinator.update(NoteText(
+            text: source, path: f.path, vault: f.vault.path, fontSize: size,
+            service: f.service, core: f.core, document: f.document,
+            remember: { _, _ in }, bodyFont: "Helvetica Neue", codeFont: "Menlo"
+        ))
+        try await ready(f)
+        let manager = try #require(f.view.textLayoutManager)
+        let fragment = try #require(manager.textLayoutFragment(for: manager.documentRange.location))
+        let line = try #require(fragment.textLineFragments.first)
+        let scale: CGFloat = 4
+        let width = Int(ceil(fragment.layoutFragmentFrame.width * scale))
+        let height = Int(ceil(fragment.layoutFragmentFrame.height * scale))
+        let bitmap = try #require(CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+            bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        bitmap.translateBy(x: 0, y: CGFloat(height))
+        bitmap.scaleBy(x: scale, y: -scale)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(cgContext: bitmap, flipped: true)
+        fragment.draw(at: .zero, in: bitmap)
+        NSGraphicsContext.restoreGraphicsState()
+        let pixels = try #require(bitmap.data).assumingMemoryBound(to: UInt8.self)
+        func bottom(_ word: String) throws -> Int {
+            let range = (source as NSString).range(of: word)
+            let left = max(0, Int((line.typographicBounds.minX + line.locationForCharacter(at: range.location).x) * scale))
+            let right = min(width, Int((line.typographicBounds.minX + line.locationForCharacter(at: NSMaxRange(range)).x) * scale))
+            try #require(right > left)
+            return try #require((0..<height).last { row in
+                (left..<right).contains { x in pixels[(row * width + x) * 4 + 3] >= 128 }
+            })
+        }
+        let han = try bottom("重用")
+        for word in ["KVCache", "Prefill"] {
+            let latin = try bottom(word)
+            #expect(abs(latin - han) <= 2, "\(word) 与中文底边偏差 \(CGFloat(latin - han) / scale) pt")
+        }
+        await f.close()
+    }
+
+    @Test(arguments: [15.0, 16.0, 20.0])
+    func mixedBodyLineKeepsHeightWhileTypingChinese(_ size: Double) async throws {
+        let saved = ReadingColumnLayout.writing
+        defer { ReadingColumnLayout.writing = saved }
+        ReadingColumnLayout.writing.chineseFont = "PingFang SC"
+        let source = "4. Decoding\n\nhello\n\n## 四、调度设计"
+        let f = try EditingTests.Fixture(source)
+        try await ready(f)
+        f.coordinator.update(NoteText(
+            text: source, path: f.path, vault: f.vault.path, fontSize: size,
+            service: f.service, core: f.core, document: f.document,
+            remember: { _, _ in }, bodyFont: "Helvetica Neue", codeFont: "Menlo"
+        ))
+        try await ready(f)
+        let view = f.view
+        let start = (source as NSString).range(of: "hello").location
+        view.setSelectedRange(NSRange(location: start + 5, length: 0))
+        f.layoutHost()
+        let implicit = NSRange(location: NSNotFound, length: 0)
+        func metrics() throws -> [CGFloat] {
+            let heading = (view.string as NSString).range(of: "调度设计").location
+            let text = try #require(view.characterLineRect(at: start))
+            let next = try #require(view.characterLineRect(at: heading))
+            let caret = view.firstRect(forCharacterRange: view.selectedRange(), actualRange: nil)
+            let manager = try #require(view.textLayoutManager)
+            let content = try #require(manager.textContentManager)
+            let location = try #require(content.location(content.documentRange.location, offsetBy: start))
+            let fragment = try #require(manager.textLayoutFragment(for: location))
+            let line = try #require(fragment.textLineFragments.first)
+            return [text.minY, text.height, next.minY, caret.minY, caret.height,
+                    fragment.layoutFragmentFrame.minY + line.glyphOrigin.y]
+        }
+        let initial = try metrics()
+        func check() throws {
+            let current = try metrics()
+            #expect(zip(current, initial).allSatisfy { abs($0 - $1) <= 0.01 }, "排版度量 \(initial) → \(current)")
+        }
+        view.insertText("，", replacementRange: implicit)
+        try await ready(f)
+        try check()
+        view.deleteBackward(nil)
+        try await ready(f)
+        try check()
+        view.insertText(" ", replacementRange: implicit)
+        view.setMarkedText("nihao", selectedRange: NSRange(location: 5, length: 0), replacementRange: implicit)
+        f.layoutHost()
+        #expect(view.hasMarkedText())
+        try check()
+        view.insertText("你好", replacementRange: implicit)
+        try await ready(f)
+        try check()
+        #expect(try await f.text() == source.replacingOccurrences(of: "hello", with: "hello 你好"))
+        // 反向输入也保持同样的行框和基线。
+        view.setSelectedRange(NSRange(location: start, length: "hello ".utf16.count))
+        view.deleteBackward(nil)
+        try await ready(f)
+        try check()
+        view.setSelectedRange(NSRange(location: start + 2, length: 0))
+        view.insertText(" hello", replacementRange: implicit)
+        try await ready(f)
+        try check()
+        #expect(try await f.text() == source.replacingOccurrences(of: "hello", with: "你好 hello"))
+        await f.close()
+    }
 
     @Test func mixedBodyFontsKeepCodeAndDocumentIntact() async throws {
         let saved = ReadingColumnLayout.writing

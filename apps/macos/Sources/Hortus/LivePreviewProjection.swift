@@ -391,7 +391,7 @@ enum LivePreviewProjection {
                 }
             }
 
-            // 4. 列表前缀：无序列表 `-`/`*`/`+` -> `•`/`◦`/`▪`，任务复选框 -> `☐`/`☑`，有序列表保留原样。
+            // 4. 列表前缀：无序列表 `-`/`*`/`+` -> `•`/`◦`/`▪`，任务复选框 -> `☐`/`☑`，有序列表由段落排版统一编号。
             if !calloutHandled && cursor < contentLength && !SourceStyleMask(rawValue: masks[cursor]).hasHeading {
                 var m = cursor
                 while m < contentLength && (chars[m] == 0x20 || chars[m] == 0x09) {
@@ -441,7 +441,7 @@ enum LivePreviewProjection {
                             }
                         }
                     } else if ch >= 0x30 && ch <= 0x39 {
-                        // 有序列表编号保留原字符，使用与阅读态一致的正文样式。
+                        // 先应用与阅读态一致的正文样式，再由 MacTypography 按同级顺序编号。
                         var s = m
                         while s < contentLength && chars[s] >= 0x30 && chars[s] <= 0x39 && isInlineMarker(s) {
                             s += 1

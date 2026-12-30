@@ -5,6 +5,7 @@ import HortusApple
 
 extension NSAttributedString.Key {
     static let sectionMark = NSAttributedString.Key("HortusSectionMark")
+    static let orderedListLabel = NSAttributedString.Key("HortusOrderedListLabel")
 }
 
 /// macOS 端排版节奏与列表悬挂缩进（仅收口于 macOS 层，不改 apps/apple）。
@@ -156,6 +157,7 @@ enum MacTypography {
         let isList: Bool
         let quoteDepth: Int
         let column: Int
+        var ordered: (number: Int, delimiter: unichar)? = nil
     }
 
     private struct ListPrefixInfo {
@@ -163,6 +165,7 @@ enum MacTypography {
         let markerIndex: Int
         let prefixEnd: Int
         let isUnorderedBullet: Bool
+        var digitCount: Int? = nil
     }
 
     /// 解析文档中单行的引用层数、引用后的前导视觉列宽以及是否为列表项（零堆分配）。
@@ -250,30 +253,31 @@ enum MacTypography {
         }
 
         let ch = documentText.character(at: cursor)
+        if ch >= 0x30 && ch <= 0x39 {
+            var d = cursor
+            var number = 0
+            while d < contentEnd && d - cursor < 9 {
+                let digit = documentText.character(at: d)
+                guard digit >= 0x30 && digit <= 0x39 else { break }
+                number = number * 10 + Int(digit - 0x30)
+                d += 1
+            }
+            let parsed = ParsedListBlockLine(isBlank: false, isList: false, quoteDepth: quoteDepth, column: column)
+            guard d < contentEnd else { return parsed }
+            let delimiter = documentText.character(at: d)
+            guard delimiter == 0x2E || delimiter == 0x29 else { return parsed }
+            var space = d + 1
+            while isReading && space < contentEnd && documentText.character(at: space) == wordJoiner { space += 1 }
+            guard space < contentEnd, [0x20, 0x09].contains(documentText.character(at: space)) else { return parsed }
+            return ParsedListBlockLine(isBlank: false, isList: true, quoteDepth: quoteDepth, column: column,
+                                       ordered: (number, delimiter))
+        }
         let isList: Bool
         if isReading {
             if ch == bullet || ch == hollowBullet || ch == squareBullet || ch == uncheckedBox || ch == checkedBox {
                 var s = cursor + 1
                 while s < contentEnd && documentText.character(at: s) == wordJoiner { s += 1 }
                 isList = s == contentEnd || documentText.character(at: s) == 0x20 || documentText.character(at: s) == 0x09
-            } else if ch >= 0x30 && ch <= 0x39 {
-                var d = cursor
-                while d < contentEnd && (d - cursor) < 9 {
-                    let u = documentText.character(at: d)
-                    if u >= 0x30 && u <= 0x39 { d += 1 } else { break }
-                }
-                if d > cursor && d < contentEnd {
-                    let delim = documentText.character(at: d)
-                    if delim == 0x2E || delim == 0x29 {
-                        var s = d + 1
-                        while s < contentEnd && documentText.character(at: s) == wordJoiner { s += 1 }
-                        isList = s < contentEnd && (documentText.character(at: s) == 0x20 || documentText.character(at: s) == 0x09)
-                    } else {
-                        isList = false
-                    }
-                } else {
-                    isList = false
-                }
             } else {
                 isList = false
             }
@@ -303,29 +307,81 @@ enum MacTypography {
                 } else {
                     isList = false
                 }
-            } else if ch >= 0x30 && ch <= 0x39 {
-                var d = cursor
-                while d < contentEnd && (d - cursor) < 9 {
-                    let u = documentText.character(at: d)
-                    if u >= 0x30 && u <= 0x39 { d += 1 } else { break }
-                }
-                if d > cursor && d < contentEnd {
-                    let delim = documentText.character(at: d)
-                    if (delim == 0x2E || delim == 0x29) && d + 1 < contentEnd {
-                        let after = documentText.character(at: d + 1)
-                        isList = after == 0x20 || after == 0x09
-                    } else {
-                        isList = false
-                    }
-                } else {
-                    isList = false
-                }
             } else {
                 isList = false
             }
         }
 
         return ParsedListBlockLine(isBlank: false, isList: isList, quoteDepth: quoteDepth, column: column)
+    }
+
+    /// 每个列表只采用首项的数字。按缩进和引用层级查找同级前项，回填经过的行，
+    /// 即使 TextKit 从文末开始排版也只需扫描一次，不受缩进回溯窗口的长度限制。
+    @MainActor
+    private static func orderedNumber(in text: NSString, range: NSRange, isReading: Bool, styling: SourceStyling) -> Int? {
+        if let cached = styling.orderedNumbers[range.location] { return cached }
+        let current = parseListBlockLine(in: text, lineRange: range, isReading: isReading, styling: styling)
+        guard let marker = current.ordered else { return nil }
+        var peers = [range.location]
+        var first = marker.number
+        var cursor = range.location
+        var blank = false
+        while cursor > 0 {
+            let previous = text.lineRange(for: NSRange(location: cursor - 1, length: 0))
+            guard previous.location < cursor else { break }
+            cursor = previous.location
+            let line = parseListBlockLine(in: text, lineRange: previous, isReading: isReading, styling: styling)
+            if line.isBlank {
+                if blank || (!isReading && line.quoteDepth != current.quoteDepth) { break }
+                blank = true
+                continue
+            }
+            blank = false
+            guard line.quoteDepth == current.quoteDepth, line.column >= current.column else { break }
+            if line.column > current.column { continue }
+            guard let other = line.ordered, other.delimiter == marker.delimiter else { break }
+            if let cached = styling.orderedNumbers[cursor] {
+                first = cached + 1
+                break
+            }
+            first = other.number
+            peers.append(cursor)
+        }
+        for (step, start) in peers.reversed().enumerated() { styling.orderedNumbers[start] = first + step }
+        return first + peers.count - 1
+    }
+
+    struct OrderedListLabel {
+        let index: Int
+        let digits: NSAttributedString
+    }
+
+    /// TextKit 的投影段落必须保持 UTF-16 长度。短编号补零宽字符，长编号只扩展数字的
+    /// 绘制宽度，保留分隔符、正文、选区和输入法的原始偏移。
+    private static func displayOrdinal(_ number: Int, in text: NSMutableAttributedString, at index: Int,
+                                       length: Int, preview: Bool) {
+        let range = NSRange(location: index, length: length)
+        let digits = String(number)
+        let original = text.attributedSubstring(from: range)
+        guard digits != original.string else { return }
+        let attrs = original.attributes(at: 0, effectiveRange: nil)
+        let label = NSAttributedString(string: digits, attributes: attrs)
+        let extra = label.size().width - original.size().width
+        let delimiter = NSMaxRange(range)
+        if preview && digits.utf16.count > length {
+            text.addAttribute(.foregroundColor, value: NSColor.clear, range: range)
+            text.addAttribute(.orderedListLabel, value: OrderedListLabel(index: index, digits: label),
+                              range: NSRange(location: 0, length: 1))
+            text.addAttribute(.kern, value: extra, range: NSRange(location: delimiter - 1, length: 1))
+            return
+        }
+        if preview {
+            let padding = String(repeating: "\u{2060}", count: length - digits.utf16.count)
+            text.replaceCharacters(in: range, with: digits + padding)
+        }
+        // 比例字体下即使位数相同，数字宽度也可能不同。两种状态均保留较宽编号的空间。
+        let gap = preview ? -extra : extra
+        if gap > 0 { text.addAttribute(.kern, value: gap, range: NSRange(location: delimiter, length: 1)) }
     }
 
     /// 通过相邻列表块单调缩进栈计算当前列表项的嵌套层级（0 为顶层）。
@@ -426,7 +482,18 @@ enum MacTypography {
         var listStart: Int?
         var listEnd = scanStart
 
-        while cursor < docLength && scannedLines < maxListBlockLookbackLines {
+        // 改动行首标记、插入换行或删除项目后，编号会一直传播到列表末尾。
+        // 普通正文输入仍使用原有的局部缩进刷新范围。
+        let editedLine = documentText.lineRange(for: NSRange(location: clampedStart, length: 0))
+        let mayRenumber = includeEditedStartLine || clampedEnd >= NSMaxRange(editedLine)
+            || (editedLine.location..<clampedStart).allSatisfy { position in
+                switch documentText.character(at: position) {
+                case 0x20, 0x09, 0x3E, 0x30...0x39, 0x2E, 0x29, 0x2B, 0x2D, 0x2A: true
+                default: false
+                }
+            }
+        var renumber = false
+        while cursor < docLength && (scannedLines < maxListBlockLookbackLines || renumber) {
             let lineRange = documentText.lineRange(for: NSRange(location: cursor, length: 0))
             guard NSMaxRange(lineRange) > cursor else { break }
             scannedLines += 1
@@ -438,13 +505,13 @@ enum MacTypography {
                 cursor = NSMaxRange(lineRange)
                 continue
             }
-            if !parsed.isList {
-                break
-            }
+            if !parsed.isList && parsed.column == 0 { break }
             consecutiveBlanks = 0
-            if listStart == nil { listStart = lineRange.location }
-            listEnd = NSMaxRange(lineRange)
             cursor = NSMaxRange(lineRange)
+            guard parsed.isList else { continue }
+            if mayRenumber && parsed.ordered != nil { renumber = true }
+            if listStart == nil { listStart = lineRange.location }
+            listEnd = cursor
         }
 
         guard let start = listStart, listEnd > start else { return nil }
@@ -647,6 +714,10 @@ enum MacTypography {
             }
 
             let updated = NSMutableAttributedString(attributedString: source)
+            if let length = info.digitCount, let documentText,
+               let number = orderedNumber(in: documentText, range: range, isReading: isReading, styling: styling) {
+                displayOrdinal(number, in: updated, at: info.markerIndex, length: length, preview: isReading || isLivePreview)
+            }
             if isReading && info.isUnorderedBullet && depth > 0 && chars[info.markerIndex] == bullet {
                 let desiredBullet = unorderedBullet(forDepth: depth)
                 if desiredBullet != bullet {
@@ -878,7 +949,8 @@ enum MacTypography {
             let spaceStart = s
             while s < count && (chars[s] == 0x20 || chars[s] == 0x09 || chars[s] == wordJoiner) { s += 1 }
             guard s > spaceStart else { return nil }
-            return ListPrefixInfo(leadingStart: leadingStart, markerIndex: m, prefixEnd: s, isUnorderedBullet: false)
+            return ListPrefixInfo(leadingStart: leadingStart, markerIndex: m, prefixEnd: s,
+                                  isUnorderedBullet: false, digitCount: d - m)
         }
 
         return nil
@@ -987,7 +1059,10 @@ final class SourceStyling {
     private(set) var codeBlocks: [CodeBlockDescriptor] = []
     private(set) var calloutBlocks: [CalloutBlockDescriptor] = []
     private let syntaxCache = CodeSyntaxCache()
-    private var syntaxTextGeneration: UInt64 = 0
+    fileprivate var orderedNumbers: [Int: Int] = [:]
+    private var syntaxTextGeneration: UInt64 = 0 {
+        didSet { orderedNumbers.removeAll() }
+    }
     private var cachedRotorRevision: UInt64 = .max
     private var cachedRotorLength = -1
     private var cachedRotorHeadings: [(range: NSRange, level: Int)] = []

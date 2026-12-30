@@ -2314,8 +2314,24 @@ final class NoteLayoutFragment: NSTextLayoutFragment {
             drawVectorTaskCheckboxes(at: point, in: context)
             NSGraphicsContext.restoreGraphicsState()
         }
+        if let line = textLineFragments.first, line.characterRange.length > 0,
+           let label = line.attributedString.attribute(.orderedListLabel, at: 0, effectiveRange: nil) as? MacTypography.OrderedListLabel {
+            let x = point.x + line.typographicBounds.minX + line.locationForCharacter(at: label.index).x
+            let baseline = point.y + line.typographicBounds.minY + line.glyphOrigin.y
+            drawLabel(label.digits, x: x, baseline: baseline, in: context)
+        }
         if headingLevel > 0 { drawHeadingDecoration(at: point, in: context) }
         drawReason(at: point, in: context)
+    }
+
+    private func drawLabel(_ label: NSAttributedString, x: CGFloat, baseline: CGFloat, in context: CGContext) {
+        context.saveGState()
+        context.translateBy(x: x, y: baseline)
+        context.scaleBy(x: 1, y: -1)
+        context.textMatrix = .identity
+        context.textPosition = .zero
+        CTLineDraw(CTLineCreateWithAttributedString(label), context)
+        context.restoreGState()
     }
 
     private func drawHeadingDecoration(at point: CGPoint, in context: CGContext) {
@@ -2327,13 +2343,7 @@ final class NoteLayoutFragment: NSTextLayoutFragment {
             // 只绘制在首行，使用标题的实际基线，换行时与标题文字悬挂对齐。
             let x = point.x + line.typographicBounds.minX - ceil(mark.size().width)
             let baseline = point.y + line.typographicBounds.minY + line.glyphOrigin.y
-            context.saveGState()
-            context.translateBy(x: x, y: baseline)
-            context.scaleBy(x: 1, y: -1)
-            context.textMatrix = .identity
-            context.textPosition = .zero
-            CTLineDraw(CTLineCreateWithAttributedString(mark), context)
-            context.restoreGState()
+            drawLabel(mark, x: x, baseline: baseline, in: context)
         }
         if headingLevel == 1 {
             NSGraphicsContext.saveGraphicsState()

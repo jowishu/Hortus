@@ -1137,6 +1137,142 @@ struct M13Tests {
         return (x, visible, rendered.length, lineRange.length)
     }
 
+    @Test func orderedListsCountSiblingsInReadingAndLivePreviewWithoutEditingSource() async throws {
+        let source = """
+        1. 甲项
+        1. 乙项
+        1. 丙项
+           1. 内甲
+           1. 内乙
+        1. 丁项
+
+        1. 戊项
+
+        分隔段落
+
+        4) 开始
+        1) 继续
+        23) 再次
+
+        > 1. 引甲
+        > 1. 引乙
+
+        ~~~text
+        1. 示例甲
+        1. 示例乙
+        ~~~
+
+        停靠点
+        """
+        let editing = try EditingTests.Fixture(source)
+        try await editing.ready()
+        let ns = source as NSString
+        let end = NSRange(location: ns.range(of: "停靠点").location, length: 0)
+        editing.view.setSelectedRange(end)
+        editing.layoutHost()
+        let reading = try ReadingTests.Fixture(source)
+        try await reading.start()
+        for view in [reading.view, editing.view] {
+            for (token, expected) in [("甲项", "1."), ("乙项", "2."), ("丙项", "3."), ("内甲", "1."),
+                                      ("内乙", "2."), ("丁项", "4."), ("戊项", "5."), ("开始", "4)"),
+                                      ("继续", "5)"), ("再次", "6)"), ("引乙", "2."), ("示例乙", "1.")] {
+                let line = try markerStartX(in: view, lineContaining: token)
+                #expect(line.length == line.lineLength)
+                #expect(line.text.trimmingCharacters(in: .whitespaces).hasPrefix(expected + " "), "\(token): \(line.text)")
+            }
+        }
+        let caret = NSRange(location: ns.range(of: "乙项").location, length: 0)
+        editing.view.setSelectedRange(caret)
+        editing.layoutHost()
+        #expect(try markerStartX(in: editing.view, lineContaining: "乙项").text == "1. 乙项")
+        #expect(try markerStartX(in: editing.view, lineContaining: "丙项").text == "3. 丙项")
+        #expect(editing.view.selectedRange() == caret)
+        #expect(editing.view.string == source)
+        #expect(!editing.document.dirty && editing.view.undoManager?.canUndo != true)
+        editing.view.setSelectedRange(end)
+        editing.view.setSourceMode(true)
+        editing.layoutHost()
+        #expect(try markerStartX(in: editing.view, lineContaining: "乙项").text == "1. 乙项")
+        await reading.close()
+        await editing.close()
+    }
+
+    @Test func orderedListsWidenForExtraDigitsAndRefreshAfterEdits() async throws {
+        let source = "9. 开头\n1. 十号\(String(repeating: "长文本自动换行", count: 20))\n1. 末项\n\n停靠"
+        let f = try EditingTests.Fixture(source)
+        try await f.ready()
+        let ns = source as NSString
+        let end = NSRange(location: ns.range(of: "停靠").location, length: 0)
+        f.view.setSelectedRange(end)
+        f.layoutHost()
+        let reading = try ReadingTests.Fixture(source)
+        try await reading.start()
+
+        func bodyX(_ view: DiagramTextView, expected: String?) throws -> CGFloat {
+            let raw = view.string as NSString
+            let body = raw.range(of: "十号")
+            let range = raw.lineRange(for: body)
+            let manager = try #require(view.textLayoutManager)
+            let content = try #require(manager.textContentManager)
+            manager.ensureLayout(for: content.documentRange)
+            let loc = try #require(content.location(content.documentRange.location, offsetBy: range.location))
+            let frag = try #require(manager.textLayoutFragment(for: loc))
+            let line = try #require(frag.textLineFragments.first)
+            let label = line.attributedString.attribute(.orderedListLabel, at: 0, effectiveRange: nil) as? MacTypography.OrderedListLabel
+            #expect(label?.digits.string == expected)
+            let x = line.locationForCharacter(at: body.location - range.location).x
+            if let label { #expect(x > label.digits.size().width + 3) }
+            return frag.layoutFragmentFrame.minX + line.typographicBounds.minX + x
+        }
+
+        for view in [reading.view, f.view] {
+            try verifyHangingIndent(in: view, lineContaining: "十号", firstBodyToken: "十号")
+            _ = try bodyX(view, expected: "10")
+        }
+        let before = try bodyX(f.view, expected: "10")
+        f.view.setSelectedRange(NSRange(location: ns.range(of: "十号").location, length: 0))
+        f.layoutHost()
+        #expect(abs(try bodyX(f.view, expected: nil) - before) <= 1)
+        f.view.setSelectedRange(NSRange(location: 0, length: 1))
+        f.view.insertText("2", replacementRange: f.view.selectedRange())
+        f.view.breakUndoCoalescing()
+        try await f.ready()
+        f.layoutHost()
+        #expect(try markerStartX(in: f.view, lineContaining: "末项").text == "4. 末项")
+        f.view.undoManager?.undo()
+        try await f.ready()
+        #expect(f.view.string == source)
+        _ = try bodyX(f.view, expected: "10")
+        await reading.close()
+        await f.close()
+    }
+
+    @Test func orderedListsRenumberBeyondIndentLookbackOnInsertionAndDeletion() async throws {
+        let source = String(repeating: "1. 常规项\n", count: 259) + "1. 最后项\n\n结尾"
+        let f = try EditingTests.Fixture(source)
+        try await f.ready()
+        func lastNumber() async throws -> String? {
+            for _ in 0..<300 where f.coordinator.styling.pending { try await Task.sleep(for: .milliseconds(5)) }
+            f.layoutHost()
+            let manager = try #require(f.view.textLayoutManager)
+            let content = try #require(manager.textContentManager)
+            let offset = (f.view.string as NSString).range(of: "最后项").location
+            let location = try #require(content.location(content.documentRange.location, offsetBy: offset))
+            let line = try #require(manager.textLayoutFragment(for: location)?.textLineFragments.first)
+            let label = line.attributedString.attribute(.orderedListLabel, at: 0, effectiveRange: nil)
+            return (label as? MacTypography.OrderedListLabel)?.digits.string
+        }
+
+        #expect(try await lastNumber() == "260")
+        let inserted = "1. 新项目\n"
+        f.view.insertText(inserted, replacementRange: NSRange(location: 0, length: 0))
+        #expect(try await lastNumber() == "261")
+        f.view.insertText("", replacementRange: NSRange(location: 0, length: inserted.utf16.count))
+        #expect(try await lastNumber() == "260")
+        #expect(f.view.string == source)
+        await f.close()
+    }
+
     @Test func listNestingDepthCoversTwoSpaceFourSpaceTabLooseAndQuotedBlocks() throws {
         func depth(_ text: String, containing needle: String, isReading: Bool) throws -> Int {
             let ns = text as NSString

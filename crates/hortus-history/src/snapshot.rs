@@ -111,8 +111,12 @@ fn modified_ms(seconds: i64, nanos: i64) -> Option<i64> {
 }
 
 #[cfg(test)]
-pub(crate) static TEST_AFTER_ENTRY: std::sync::Mutex<Option<fn(&Path)>> =
-    std::sync::Mutex::new(None);
+type EntryHook = fn(&Path);
+
+#[cfg(test)]
+thread_local! {
+    static TEST_AFTER_ENTRY: std::cell::Cell<Option<EntryHook>> = const { std::cell::Cell::new(None) };
+}
 
 fn ensure_readable(path: &Path) -> io::Result<()> {
     match crate::digest::open_read(path) {
@@ -223,7 +227,7 @@ pub fn create(
             return Err(io::Error::other("history.source_changed"));
         }
         #[cfg(test)]
-        if let Some(hook) = *TEST_AFTER_ENTRY.lock().unwrap() {
+        if let Some(hook) = TEST_AFTER_ENTRY.get() {
             hook(source);
         }
         count_kind(entry, &mut stats);
@@ -347,24 +351,21 @@ mod tests {
 
     #[test]
     fn source_change_during_copy_fails_the_snapshot() {
-        let _serial = crate::TEST_SERIAL
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
         let root = tempfile::TempDir::new().unwrap();
         let vault = root.path().join("vault");
         fs::create_dir(&vault).unwrap();
         fs::write(vault.join("a.md"), b"a").unwrap();
         fs::write(vault.join("b.md"), b"b").unwrap();
-        *TEST_AFTER_ENTRY.lock().unwrap() = Some(|vault: &Path| {
+        TEST_AFTER_ENTRY.set(Some(|vault: &Path| {
             fs::write(vault.join("b.md"), b"changed").unwrap();
-        });
+        }));
         let result = create(
             &vault,
             &root.path().join("snapshot"),
             &root.path().join("manifest.json"),
             None,
         );
-        *TEST_AFTER_ENTRY.lock().unwrap() = None;
+        TEST_AFTER_ENTRY.set(None);
         assert_eq!(result.unwrap_err().to_string(), "history.source_changed");
     }
 }

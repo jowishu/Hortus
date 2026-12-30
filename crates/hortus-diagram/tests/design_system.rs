@@ -353,10 +353,25 @@ fn flowchart_semantic_shapes_and_classdef_harmonization_work_in_both_themes() {
                 })
                 .unwrap()
         };
-        assert_eq!(shape_fill("S"), dt.semantic_tint(Accent::Blue));
+        // Release 构建中颜色转换的常量折叠与运行时计算可能相差几个浮点末位。
+        for (id, accent) in [
+            ("S", Accent::Blue),
+            ("D", Accent::Amber),
+            ("DB", Accent::Teal),
+        ] {
+            let (fill, stroke) = shape_fill(id);
+            let (tint, edge) = dt.semantic_tint(accent);
+            for (actual, expected) in [(fill, tint), (stroke, edge)] {
+                assert!(
+                    (actual.r - expected.r).abs() < 1e-12
+                        && (actual.g - expected.g).abs() < 1e-12
+                        && (actual.b - expected.b).abs() < 1e-12
+                        && actual.a == expected.a,
+                    "{id}: {actual:?} != {expected:?}"
+                );
+            }
+        }
         assert_eq!(shape_fill("N"), (dt.card_fill, dt.card_stroke));
-        assert_eq!(shape_fill("D"), dt.semantic_tint(Accent::Amber));
-        assert_eq!(shape_fill("DB"), dt.semantic_tint(Accent::Teal));
 
         let (custom_fill, _) = shape_fill("C");
         assert_ne!(custom_fill, dt.card_fill);

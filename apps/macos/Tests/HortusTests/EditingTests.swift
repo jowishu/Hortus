@@ -390,7 +390,7 @@ struct EditingTests {
     }
 
     @Test func scrollPastEndKeepsLastLineNearCenterWhileTyping() async throws {
-        // 连续短行会合并为段落，确保最大测试窗口仍有足够的滚动空间。
+        // 确保最大测试窗口仍有足够的滚动空间。
         let body = (0..<100).map { "正文第\($0)行，连续输入时大纲跟随光标。" }.joined(separator: "\n")
         let source = "## 第一节\n\n" + body + "\n\n## 最后一节\n\n正文"
         let lastHeading = (source as NSString).range(of: "## 最后一节").location

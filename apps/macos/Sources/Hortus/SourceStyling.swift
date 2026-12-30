@@ -459,7 +459,6 @@ enum MacTypography {
         availableWidth: CGFloat,
         documentText: NSString? = nil,
         isLivePreview: Bool = true,
-        followsTypedBreak: Bool = false,
         sourceMode: Bool = false,
         dark: Bool = false,
         increasedContrast: Bool = false
@@ -485,14 +484,13 @@ enum MacTypography {
                     .paragraphStyle: PlainTextStyling.paragraphStyle(fontSize: fontSize),
                 ], range: NSRange(location: 0, length: updated.length))
             } else {
-                let emptyFont = AppFonts.bodyFont(family: styling.bodyFontFamily, size: fontSize)
-                // 手动回车后空行与首字使用相同的行距，避免输入时光标下移一个行距。
-                let full = NSRange(location: 0, length: updated.length)
-                if followsTypedBreak {
-                    updated.addAttributes(styling.style(0), range: full)
-                } else {
-                    updated.addAttributes([.font: emptyFont, .paragraphStyle: NSParagraphStyle.default], range: full)
+                // 两种视图的空行沿用正文行距和基线，输入首字时保持位置，空行不再叠加段后距。
+                var attributes = styling.style(0)
+                if let style = (attributes[.paragraphStyle] as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle {
+                    style.paragraphSpacing = 0
+                    attributes[.paragraphStyle] = style
                 }
+                updated.addAttributes(attributes, range: NSRange(location: 0, length: updated.length))
             }
             return updated
         }

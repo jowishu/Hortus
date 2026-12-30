@@ -275,6 +275,8 @@ struct NoteText: NSViewRepresentable {
         private var suppress = false
         private var loading = false
         private var suppressSelection = false
+        // TextKit 委托、输入法提交和原生撤销的兜底回调可能对应同一批字符变更。
+        private var pendingTextChange = false
         private var changeScheduled = false
         private var pendingListRefreshRange: NSRange?
         private var scrollObserver: NSObjectProtocol?
@@ -284,7 +286,6 @@ struct NoteText: NSViewRepresentable {
         private var userLiveScrolling = false
         private var widthAnchor: (location: Int, offset: CGFloat)?
         private var interactionGeneration: UInt64 = 0
-        private var pendingEditMayTouchRichSyntax = false
         private var outlineScrollTask: Task<Void, Never>?
         private(set) var outlineSourceOffset: Int?
         private var formatContextTask: Task<Void, Never>?
@@ -361,6 +362,7 @@ struct NoteText: NSViewRepresentable {
             view?.linkCompletion.close()
             view?.tableEditor.endSession(commit: true, moveCaretTo: nil, restoreFocus: false)
             view?.finishComposition()
+            pendingTextChange = false
             task?.cancel(); task = nil; generation += 1
             resetOutlineTracking()
             formatContextTask?.cancel(); formatContextTask = nil; formatContextGeneration &+= 1
@@ -514,6 +516,7 @@ struct NoteText: NSViewRepresentable {
             }
             view.onCompositionState = { [weak self, weak view] marked in
                 if marked { view?.linkCompletion.close() }
+                guard self?.document?.marked != marked else { return }
                 self?.document?.compositionChanged(marked)
                 self?.handleCompositionStateChanged(marked)
             }
@@ -560,6 +563,7 @@ struct NoteText: NSViewRepresentable {
                 }
             }
             if changed {
+                pendingTextChange = false
                 styling.reset()
                 cancelPendingInitialAnchor()
                 generation += 1; task?.cancel(); blocks = []; preparedMath = []
@@ -618,7 +622,7 @@ struct NoteText: NSViewRepresentable {
             view.updateProjectionRanges()
             syncPreparedDiagrams()
             if preserve { styling.reset() }
-            view.typedLineBreaks.removeAll()
+            pendingTextChange = false
             view.string = text; view.sourceUTF16Length = view.textStorage?.length ?? 0
             view.undoManager?.removeAllActions()
             view.setSelectedRange(NSRange(location: preserve ? min(selection.location, view.sourceUTF16Length) : 0,
@@ -718,57 +722,7 @@ struct NoteText: NSViewRepresentable {
             guard let view, view.isEditable, input?.readOnlySource != true else {
                 return false
             }
-            // 整篇替换前先让 TextKit 丢弃旧的分行布局，否则它可能保留末行原有的滚动高度。
-            if !view.typedLineBreaks.isEmpty, affectedCharRange.location == 0,
-               affectedCharRange.length == view.sourceUTF16Length,
-               let manager = view.textLayoutManager, let content = manager.textContentManager {
-                manager.invalidateLayout(for: content.documentRange)
-            }
-            if !pendingEditMayTouchRichSyntax, let storage = view.textStorage {
-                if let replacementString, Self.containsRichBlockSyntax(replacementString) {
-                    pendingEditMayTouchRichSyntax = true
-                } else if affectedCharRange.length > 0,
-                          affectedCharRange.location >= 0,
-                          NSMaxRange(affectedCharRange) <= storage.length {
-                    let removed = storage.mutableString.substring(with: affectedCharRange)
-                    if Self.containsRichBlockSyntax(removed) {
-                        pendingEditMayTouchRichSyntax = true
-                    } else if affectedCharRange.location > 0 || NSMaxRange(affectedCharRange) < storage.length {
-                        let ns: NSString = storage.mutableString
-                        let beforeIsTrigger = affectedCharRange.location > 0
-                            && Self.isRichBlockTriggerUnit(ns.character(at: affectedCharRange.location - 1))
-                        let afterIsTrigger = NSMaxRange(affectedCharRange) < ns.length
-                            && Self.isRichBlockTriggerUnit(ns.character(at: NSMaxRange(affectedCharRange)))
-                        if beforeIsTrigger && afterIsTrigger {
-                            pendingEditMayTouchRichSyntax = true
-                        }
-                    }
-                }
-            }
             return true
-        }
-
-        private static func isRichBlockTriggerUnit(_ unit: unichar) -> Bool {
-            switch unit {
-            case 0x60, // `
-                 0x7E, // ~
-                 0x7C, // |
-                 0x21, // !
-                 0x24, // $
-                 0x5B, // [
-                 0x5D, // ]
-                 0x28, // (
-                 0x29, // )
-                 0x3C, // <
-                 0x5C: // \
-                true
-            default:
-                false
-            }
-        }
-
-        private static func containsRichBlockSyntax(_ text: String) -> Bool {
-            text.utf16.contains(where: isRichBlockTriggerUnit)
         }
 
         /// 阅读态只读源码下双击正文原位平滑切入编辑态：按点击位置计算安全 UTF-16 偏移（避开低代理项）与视口偏移。
@@ -837,7 +791,7 @@ struct NoteText: NSViewRepresentable {
         }
 
         func didApplyStyles(markInitialReady: Bool = true) {
-            // 文末软换行合并时，TextKit 有时把视口推到可滚动范围之外。
+            // 文末重排时，TextKit 有时把视口推到可滚动范围之外。
             // 仅在同步排版产生越界且原位置仍有效时恢复，保留用户主动滚动。
             let previousY = scrollYBeforeStyling
             scrollYBeforeStyling = nil
@@ -1269,17 +1223,11 @@ struct NoteText: NSViewRepresentable {
 
         func textStorage(_ storage: NSTextStorage, didProcessEditing editedMask: NSTextStorageEditActions,
                          range editedRange: NSRange, changeInLength delta: Int) {
-            view?.diagramStorage?.invalidateProse()
             guard !suppress, editedMask.contains(.editedCharacters), let view else { return }
             cancelPendingInitialAnchor()
             let replacement = storage.attributedSubstring(from: editedRange).string
             let original = NSRange(location: editedRange.location, length: editedRange.length - delta)
-            if Self.containsRichBlockSyntax(replacement)
-                || view.undoManager?.isUndoing == true
-                || view.undoManager?.isRedoing == true {
-                pendingEditMayTouchRichSyntax = true
-            }
-            view.trackTypedLineBreaks(in: storage.mutableString, original: original, edited: editedRange, replacement: replacement)
+            pendingTextChange = true
             document?.edited(range: original, replacement: replacement)
             view.sourceUTF16Length = storage.length
             styling.shift(for: original, delta: delta)
@@ -1338,9 +1286,8 @@ struct NoteText: NSViewRepresentable {
             view.needsDisplay = true
         }
         func textDidChange(_ notification: Notification) {
-            guard !suppress, let view else { return }
-            document?.compositionChanged(view.compositionActive)
-            guard !view.compositionActive else { return }
+            guard !suppress, pendingTextChange, let view, !view.compositionActive else { return }
+            pendingTextChange = false
             flushPendingListRefresh(in: view)
             view.linkCompletion.update(view: view, handle: input?.knowledgeHandle, edited: true)
             selectionChanged()
@@ -1381,6 +1328,7 @@ struct NoteText: NSViewRepresentable {
         private func selectionChanged(updateHeading: Bool = true) {
             guard let view, !view.compositionActive else { return }
             let anchor = visibleCaretAnchor(in: view, changingLine: true)
+            let previousTypography = view.collapsedTypography
             suppressSelection = true
             view.updateMediaProjection(selectionChanged: true)
             view.updateEditingMathProjection()
@@ -1398,7 +1346,12 @@ struct NoteText: NSViewRepresentable {
                 suppressSelection = true; view.expanded = expanded; view.install(view.blocks); suppressSelection = false
             }
             if let anchor, view.selectedRange() == NSRange(location: anchor.location, length: 0) {
-                restoreCaretIfMoved(anchor, in: view)
+                // 围栏折叠改变块高后，TextKit 的旧片段还可能保留上一帧的高度。
+                if previousTypography != view.collapsedTypography {
+                    restoreMediaLayoutAnchor(anchor)
+                } else {
+                    restoreCaretIfMoved(anchor, in: view)
+                }
             }
             view.applySourceHighlight(caret: selections.first?.location ?? NSNotFound)
             if updateHeading, let caret = selections.first?.location, caret != NSNotFound {
@@ -1746,7 +1699,6 @@ struct NoteText: NSViewRepresentable {
                 return
             }
             if view.sourceMode || view.isPlainTextDocument {
-                pendingEditMayTouchRichSyntax = false
                 generation += 1
                 task?.cancel()
                 task = nil
@@ -1779,24 +1731,6 @@ struct NoteText: NSViewRepresentable {
                 || scrollerStyle != lastScrollerStyle else { return }
             let themeOrContrastChanged = dark != lastDark || contrast != lastIncreasedContrast
             let isMmd = view.isMermaidDocument
-            let hasExistingRichBlocks = !blocks.isEmpty || !view.blocks.isEmpty
-                || !view.mediaBlocks.isEmpty || !preparedMath.isEmpty || !view.editingMathBlocks.isEmpty
-            let touchedRichSyntax = pendingEditMayTouchRichSyntax
-            if debounce, task == nil, !view.diagramPending,
-               !isMmd, !themeOrContrastChanged, !hasExistingRichBlocks, !touchedRichSyntax,
-               abs(width - lastWidth) <= 0.25, fontSize == lastFontSize,
-               bodyFont == lastBodyFont, codeFont == lastCodeFont, scrollerStyle == lastScrollerStyle {
-                generation += 1
-                task?.cancel()
-                task = nil
-                view.diagramPending = false
-                if pendingInitialAnchor != nil {
-                    awaitingInitialMedia = false
-                    applyPendingInitialAnchorIfReady()
-                }
-                return
-            }
-            pendingEditMayTouchRichSyntax = false
             let oldEditingMath = lastFontSize == fontSize ? preparedMath : []
             let oldTableMath = lastFontSize == fontSize ? view.mediaBlocks.flatMap { $0.prepared.math.flatMap { $0 } } : []
             #if DEBUG
@@ -1833,6 +1767,7 @@ struct NoteText: NSViewRepresentable {
                             let rawMath = (!isMmd && snapshot.text.contains("$")) ? try session.mathBlocks() : []
                             return (snapshot, wire, rawMath)
                         }
+                        guard !Task.isCancelled, generation == token else { return }
                         source = snapshot.text
                         media = await LocalImageCache.shared.prepare(
                             wire,
@@ -1841,6 +1776,7 @@ struct NoteText: NSViewRepresentable {
                             mathService: input.mathService,
                             previousMath: oldTableMath
                         )
+                        guard !Task.isCancelled, generation == token else { return }
                         if !rawMath.isEmpty {
                             let editingBlocks = rawMath.map { block in
                                 MathBlock(
@@ -1865,12 +1801,14 @@ struct NoteText: NSViewRepresentable {
                                 previous: oldEditingMath
                             )
                         }
+                        guard !Task.isCancelled, generation == token else { return }
                         loaded = try await input.service.blocks(snapshot: snapshot, vault: input.vault, note: input.path, core: input.core, documentIdentity: document.diagramIdentity)
                     } else {
                         source = input.text
                         loaded = try await input.service.blocks(source: source, mmd: isMmd,
                                                                  vault: input.vault, note: input.path, core: input.core)
                     }
+                    guard !Task.isCancelled, generation == token else { return }
                     for index in loaded.indices {
                         if let old = blocks.first(where: { $0.ordinal == loaded[index].ordinal }) { loaded[index].inherit(old) }
                     }
@@ -2023,7 +1961,6 @@ struct NoteText: NSViewRepresentable {
         func textLayoutManager(_ manager: NSTextLayoutManager, textLayoutFragmentFor location: any NSTextLocation,
                                in element: NSTextElement) -> NSTextLayoutFragment {
             let fragment = NoteLayoutFragment(textElement: element, range: nil)
-            fragment.proseParagraph = element as? ProseParagraph
             if let content = manager.textContentManager {
                 view?.configure(fragment, at: content.offset(from: content.documentRange.location, to: location))
             }
@@ -2034,8 +1971,6 @@ struct NoteText: NSViewRepresentable {
 
 /// 每个段落始终使用同一种片段；切换显示或改变宽度时只更新几何，不重建源码段落。
 final class NoteLayoutFragment: NSTextLayoutFragment {
-    // 存储刷新缓存后，未失效的屏外片段仍需持有原段落。
-    var proseParagraph: ProseParagraph?
     var normalizesReadingExtraLine = false
     var extraLineHeight: CGFloat = 22
     private var extraLine: SourceEmptyLine?
@@ -3857,43 +3792,6 @@ final class DiagramTextView: NSTextView {
     private var installedExpanded: Set<UInt32> = []
     var installedExpandedSnapshot: Set<UInt32> { installedExpanded }
     private(set) var activeEditingLineRanges: [NSRange] = []
-    // 记录本次实时预览中手动分行的换行符末位（UTF-16），与选区和可见范围无关。
-    // 只影响显示，保留原文中已有软换行的合段规则。
-    fileprivate(set) var typedLineBreaks = IndexSet()
-
-    fileprivate func trackTypedLineBreaks(in text: NSString, original: NSRange, edited: NSRange, replacement: String) {
-        guard isLivePreviewDocument else { return }
-        if let last = typedLineBreaks.last, original.location <= last {
-            let end = NSMaxRange(original)
-            typedLineBreaks.remove(integersIn: original.location..<end)
-            let delta = edited.length - original.length
-            if delta != 0 { typedLineBreaks.shift(startingAt: end, by: delta) }
-        }
-        guard edited.length > 0 else { return }
-        let end = NSMaxRange(edited)
-        // 回车后输入首字会让 Markdown 把刚插入的换行识别为软换行。正文中间也要保留它。
-        if replacement == "\n" || replacement == "\r" || replacement == "\r\n" {
-            typedLineBreaks.insert(end - 1)
-            return
-        }
-
-        // 在已有空行输入时，左右两处换行都可能变成软换行。只检查插入点两侧，
-        // 避免改变普通段落行首编辑、合段删除及多行粘贴的原有排版。
-        guard original.length == 0 else { return }
-        let start = edited.location
-        func isBreak(_ index: Int) -> Bool {
-            let unit = text.character(at: index)
-            return unit == 10 || unit == 13
-        }
-        guard (start == 0 || isBreak(start - 1)), (end == text.length || isBreak(end)),
-              !replacement.contains(where: \.isNewline) else { return }
-        if start > 0 { typedLineBreaks.insert(start - 1) }
-        if end < text.length {
-            let crlf = text.character(at: end) == 13 && end + 1 < text.length && text.character(at: end + 1) == 10
-            typedLineBreaks.insert(crlf ? end + 1 : end)
-        }
-    }
-
     private(set) var livePreviewInvalidationCount = 0
     private(set) var livePreviewInvalidatedCharacters = 0
     private(set) var lastLivePreviewInvalidatedRanges: [NSRange] = []
@@ -4007,7 +3905,6 @@ final class DiagramTextView: NSTextView {
             let savedSelection = selectedRange()
             let savedOffset = viewportOffsetForCharacter(at: savedSelection.location)
             let visibleAnchor = savedOffset == nil ? visibleViewportAnchor() : nil
-            typedLineBreaks.removeAll()
             sourceMode = true
             sourceStyling?.setSourceMode(true)
             syncSourceModeTypographyAttributes()
@@ -4222,7 +4119,6 @@ final class DiagramTextView: NSTextView {
         if invalidate && compositionActive { return }
         guard isLivePreviewDocument, let storage = textStorage, storage.length > 0 else {
             activeEditingLineRanges = []
-            typedLineBreaks.removeAll()
             return
         }
         let next = LivePreviewProjection.activeLineRanges(

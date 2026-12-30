@@ -711,17 +711,18 @@ fn new_session_id() -> io::Result<String> {
 #[cfg(test)]
 type WritePredicate = fn(&Path) -> bool;
 #[cfg(test)]
-pub(crate) static TEST_FAIL_WRITE: std::sync::Mutex<Option<WritePredicate>> =
-    std::sync::Mutex::new(None);
+thread_local! {
+    static TEST_FAIL_WRITE: std::cell::Cell<Option<WritePredicate>> = const { std::cell::Cell::new(None) };
+}
 
-/// 故障注入钩子与快照钩子都是进程级全局；使用它们的测试必须串行。
+/// 仍共享进程级状态的测试串行执行。
 #[cfg(test)]
 pub(crate) static TEST_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// 元数据与清单共用原子写入：同目录临时文件、fsync、替换、目录 fsync。
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     #[cfg(test)]
-    if let Some(predicate) = *TEST_FAIL_WRITE.lock().unwrap()
+    if let Some(predicate) = TEST_FAIL_WRITE.get()
         && predicate(path)
     {
         return Err(io::Error::other("history.test_write_failed"));
@@ -903,10 +904,11 @@ mod tests {
             .unwrap_or_else(|error| error.into_inner());
         let (root, vault) = fixture();
         let store = HistoryStore::new(root.path().join("data-manifest"));
-        *TEST_FAIL_WRITE.lock().unwrap() =
-            Some(|path| path.file_name() == Some(OsStr::new(MANIFEST_FILE)));
+        TEST_FAIL_WRITE.set(Some(|path| {
+            path.file_name() == Some(OsStr::new(MANIFEST_FILE))
+        }));
         let error = store.begin(&vault, None).unwrap_err();
-        *TEST_FAIL_WRITE.lock().unwrap() = None;
+        TEST_FAIL_WRITE.set(None);
         assert_eq!(error.to_string(), "history.test_write_failed");
         let sessions = store.list(None).unwrap();
         assert_eq!(sessions.len(), 1);
@@ -924,9 +926,9 @@ mod tests {
         let (root, vault) = fixture();
         let store = HistoryStore::new(root.path().join("data-ready"));
         METADATA_WRITES.store(0, Ordering::SeqCst);
-        *TEST_FAIL_WRITE.lock().unwrap() = Some(fail_second_metadata);
+        TEST_FAIL_WRITE.set(Some(fail_second_metadata));
         let error = store.begin(&vault, None).unwrap_err();
-        *TEST_FAIL_WRITE.lock().unwrap() = None;
+        TEST_FAIL_WRITE.set(None);
         assert_eq!(error.to_string(), "history.test_write_failed");
         let sessions = store.list(None).unwrap();
         assert_eq!(sessions.len(), 1);

@@ -32,11 +32,33 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|error| error.into_inner())
 }
 
+// macOS 可能在订阅后补发文件创建时的整批事件。只核对第一批创建通知，
+// 不使用启动静默期，否则刚打开文件时发生的真实外改也会被丢掉。
+#[cfg(target_os = "macos")]
+type FileStamp = (u64, u64, u64, i64, i64, i64, i64);
+
+#[cfg(target_os = "macos")]
+fn file_stamp(path: &Path) -> Option<FileStamp> {
+    use std::os::unix::fs::MetadataExt;
+    let m = path.metadata().ok()?;
+    Some((
+        m.dev(),
+        m.ino(),
+        m.len(),
+        m.mtime(),
+        m.mtime_nsec(),
+        m.ctime(),
+        m.ctime_nsec(),
+    ))
+}
+
 impl StandaloneFileWatcher {
     pub fn open(path: &Path) -> io::Result<Self> {
         let target = resolve_standalone_path(path)?;
         let display_parent = target.display_path.parent().unwrap().canonicalize()?;
         let display_entry = display_parent.join(target.display_path.file_name().unwrap());
+        #[cfg(target_os = "macos")]
+        let initial_stamp = file_stamp(&target.canonical_path);
         let (events, receiver) = mpsc::channel();
         let sender = events.clone();
         let mut watcher = notify::recommended_watcher(move |event: notify::Result<Event>| {
@@ -73,6 +95,8 @@ impl StandaloneFileWatcher {
                     worker_notification,
                     display_entry,
                     target.canonical_path,
+                    #[cfg(target_os = "macos")]
+                    initial_stamp,
                 );
             })?;
         Ok(Self {
@@ -117,17 +141,30 @@ fn run(
     notification: Arc<Notification>,
     display_entry: PathBuf,
     mut target: PathBuf,
+    #[cfg(target_os = "macos")] mut initial_stamp: Option<FileStamp>,
 ) {
     let display_parent = display_entry.parent().unwrap();
     let (state_lock, ready) = &*notification;
     let mut pending: Option<(Instant, Instant)> = None;
+    #[cfg(target_os = "macos")]
+    let mut saw_create = false;
     while !lock(state_lock).closed {
         let message = match pending {
             Some((first, last)) => {
                 let deadline = (last + QUIET).min(first + MAX_DELAY);
                 if Instant::now() >= deadline {
                     // 换靶后继续监听新目标。悬空期间保留旧监听，等待链接或文件恢复。
-                    if let Ok(current) = resolve_standalone_path(&display_entry)
+                    let resolved = resolve_standalone_path(&display_entry);
+                    #[cfg(target_os = "macos")]
+                    if let Some(before) = initial_stamp.take()
+                        && saw_create
+                        && resolved.as_ref().is_ok_and(|v| v.canonical_path == target)
+                        && file_stamp(&target) == Some(before)
+                    {
+                        pending = None;
+                        continue;
+                    }
+                    if let Ok(current) = resolved
                         && current.canonical_path != target
                     {
                         let old_parent = target.parent().unwrap();
@@ -169,6 +206,12 @@ fn run(
                         .iter()
                         .any(|path| path == &target || path == &display_entry) =>
             {
+                #[cfg(target_os = "macos")]
+                if event.need_rescan() {
+                    initial_stamp = None;
+                } else if event.kind.is_create() {
+                    saw_create = true;
+                }
                 let now = Instant::now();
                 pending = Some((pending.map_or(now, |(first, _)| first), now));
             }

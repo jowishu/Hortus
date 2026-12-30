@@ -870,7 +870,8 @@ struct M30Tests {
         let emojiPoint = try windowPointForCharacter(emojiRange.location, in: folderTV, window: folderWindow)
         let emojiEvent = try makeClickEvent(window: folderWindow, pointInWindow: emojiPoint, clickCount: 2)
         // 验证直接通过真实 double-click 切入编辑态后不会停在低代理项
-        let scrollBefore = folderTV.enclosingScrollView?.contentView.bounds.origin.y ?? 0
+        // 顶部工具栏出现后安全区会变化。用扣除安全区的正文坐标检测真实滚动。
+        let scrollBefore = folderTV.effectiveVisibleRect.minY
         let countBeforeDoubleClick = folderTV.suppressedSuperMouseDownCountForTesting
         let dblClick = try makeClickEvent(window: folderWindow, pointInWindow: targetWinPt, clickCount: 2)
         folderTV.mouseDown(with: dblClick)
@@ -889,7 +890,7 @@ struct M30Tests {
         #expect(abs(folderTV.selectedRange().location - targetOffset) <= 2, "光标应精确落于双击偏移附近，实测 \(folderTV.selectedRange().location) vs \(targetOffset)")
         #expect(doc.sourceAnchorViewportOffset == nil)
         #expect(doc.pendingEditingEntryTarget == nil)
-        let scrollAfter = folderTV.enclosingScrollView?.contentView.bounds.origin.y ?? 0
+        let scrollAfter = folderTV.effectiveVisibleRect.minY
         #expect(abs(scrollAfter - scrollBefore) <= 1.0, "原位切入编辑态滚动位置不得跳动")
         #expect(FormatToolbarPolicy.isVisible(
             hasDocument: true,
@@ -960,7 +961,8 @@ struct M30Tests {
 
         let standalonePt = try windowPointForCharacter(targetOffset, in: standaloneTV, window: standaloneWindow)
         standaloneTV.suppressSuperMouseDownForTesting = true
-        let standaloneScrollBefore = standaloneTV.enclosingScrollView?.contentView.bounds.origin.y ?? 0
+        let standaloneScrollBefore = standaloneTV.effectiveVisibleRect.minY
+        let lineBefore = try #require(standaloneTV.viewportOffsetForCharacter(at: targetOffset))
         let standaloneDbl = try makeClickEvent(window: standaloneWindow, pointInWindow: standalonePt, clickCount: 2)
         standaloneTV.mouseDown(with: standaloneDbl)
         #expect(standaloneTV.suppressedSuperMouseDownCountForTesting == 0)
@@ -977,8 +979,11 @@ struct M30Tests {
         #expect(abs(standaloneTV.selectedRange().location - targetOffset) <= 2)
         #expect(controller.document.sourceAnchorViewportOffset == nil)
         #expect(controller.document.pendingEditingEntryTarget == nil)
-        let standaloneScrollAfter = standaloneTV.enclosingScrollView?.contentView.bounds.origin.y ?? 0
+        standaloneWindow.layoutIfNeeded()
+        let standaloneScrollAfter = standaloneTV.effectiveVisibleRect.minY
+        let lineAfter = try #require(standaloneTV.viewportOffsetForCharacter(at: targetOffset))
         #expect(abs(standaloneScrollAfter - standaloneScrollBefore) <= 1.0)
+        #expect(abs(lineAfter - lineBefore) <= 1.0)
         #expect(FormatToolbarPolicy.isVisible(
             hasDocument: true,
             isReading: controller.document.reading,

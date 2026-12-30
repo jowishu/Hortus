@@ -986,10 +986,24 @@ untouched = true
         let fallback = probe_external_editor_in(&zed, Some(&empty_search), Some(home_dir.path()));
         assert!(fallback.configured);
         assert!(fallback.available);
-        assert_eq!(
-            fallback.executable.as_deref(),
-            Some(fs::canonicalize(&app_cli).unwrap().to_str().unwrap())
-        );
+        // A system installation takes precedence. Also exercise the user-only
+        // fallback deterministically on machines that already have Zed.
+        let preset = zed.built_in_preset().unwrap();
+        let expected = crate::verified_executable(Path::new(preset.macos_app_paths[0]))
+            .unwrap_or_else(|_| fs::canonicalize(&app_cli).unwrap().to_str().unwrap().into());
+        assert_eq!(fallback.executable.as_deref(), Some(expected.as_str()));
+        let user_only = ExternalEditorPreset {
+            macos_app_paths: &preset.macos_app_paths[1..],
+            ..preset.clone()
+        };
+        let resolved = resolve_editor_executable(
+            preset.command,
+            Some(&user_only),
+            Some(&empty_search),
+            Some(home_dir.path()),
+        )
+        .unwrap();
+        assert_eq!(Path::new(&resolved), fs::canonicalize(&app_cli).unwrap());
     }
 
     #[test]

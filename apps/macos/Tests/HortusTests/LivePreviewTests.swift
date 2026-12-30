@@ -62,7 +62,85 @@ struct LivePreviewTests {
                 "sendClick 未命中自定义拦截，已阻止落入 NSTextView.mouseDown 模态死等 (point=\(point))")
     }
 
-    @Test func proseWrapsAcrossSourceLinesAndPreservesEditingOffsets() async throws {
+    @Test func physicalLinesSurvivePasteUndoAndModeChanges() async throws {
+        let source = "标题下面\n\n## 下一节"
+        let f = try EditingTests.Fixture(source)
+        try await ready(f)
+        let view = f.view
+        let paste = "\n第一行😀\n第二行\n第三行"
+        let offset = "标题下面".utf16.count
+        let expected = "标题下面" + paste + "\n\n## 下一节"
+        view.setSelectedRange(NSRange(location: offset, length: 0))
+        view.insertText(paste, replacementRange: view.selectedRange())
+        view.breakUndoCoalescing()
+        try await ready(f)
+        func check() throws {
+            #expect(view.string == expected)
+            let text = view.string as NSString
+            var previous = -CGFloat.infinity
+            for token in ["标题下面", "第一行", "第二行", "第三行", "下一节"] {
+                let index = text.range(of: token).location
+                let rect = try #require(view.characterLineRect(at: index))
+                #expect(rect.minY > previous)
+                previous = rect.minY
+            }
+        }
+        try check()
+        #expect(view.selectedRange().location == offset + paste.utf16.count)
+        view.undoManager?.undo()
+        try await ready(f)
+        #expect(view.string == source)
+        view.undoManager?.redo()
+        try await ready(f)
+        try check()
+        view.setSourceMode(true)
+        try await ready(f)
+        view.setSourceMode(false)
+        try await ready(f)
+        try check()
+        #expect(try await f.text() == expected)
+        await f.close()
+    }
+
+    @Test func singleEditSchedulesPreviewOnlyOnce() async throws {
+        let f = try EditingTests.Fixture("写作中\n\n$$\nx = y\n$$\n")
+        try await ready(f)
+        let view = f.view
+        view.setSelectedRange(NSRange(location: 3, length: 0))
+        let before = view.layoutRefreshCount
+        view.insertText("！", replacementRange: view.selectedRange())
+        try await ready(f)
+        #expect(view.layoutRefreshCount - before == 1)
+        #expect(view.selectedRange().location == 4)
+        #expect(!view.editingMathBlocks.isEmpty)
+        #expect(try await f.text() == view.string)
+        await f.close()
+    }
+
+    @Test func singleEditDefersPreviewUntilCompositionCommits() async throws {
+        let f = try EditingTests.Fixture("前文\n\n$$\nx = y\n$$\n")
+        try await ready(f)
+        let view = f.view
+        view.setSelectedRange(NSRange(location: 2, length: 0))
+        let before = view.layoutRefreshCount
+        let implicit = NSRange(location: NSNotFound, length: 0)
+        for candidate in ["p", "pi", "pin"] {
+            view.setMarkedText(candidate, selectedRange: NSRange(location: candidate.utf16.count, length: 0),
+                               replacementRange: implicit)
+            await Task.yield()
+            #expect(f.document.marked && view.hasMarkedText())
+            #expect(view.layoutRefreshCount == before)
+        }
+        view.insertText("拼", replacementRange: implicit)
+        try await ready(f)
+        #expect(!f.document.marked && !view.hasMarkedText())
+        #expect(view.layoutRefreshCount - before == 1)
+        #expect(view.selectedRange() == NSRange(location: 3, length: 0))
+        #expect(try await f.text() == "前文拼\n\n$$\nx = y\n$$\n")
+        await f.close()
+    }
+
+    @Test func proseKeepsSourceLinesAndPreservesEditingOffsets() async throws {
         let source = """
         ### 传输接口
 
@@ -75,7 +153,7 @@ struct LivePreviewTests {
         ~~~
         """
         let f = try EditingTests.Fixture(source)
-        f.window.setContentSize(NSSize(width: 1080, height: 540))
+        f.window.setContentSize(NSSize(width: 590, height: 540))
         try await ready(f)
         let ns = source as NSString
         let offset = ns.range(of: "提供").location
@@ -85,15 +163,15 @@ struct LivePreviewTests {
         }
         let left = rect("进行")
         let right = rect("提供")
-        #expect(left.height > 0 && right.minX > left.minX)
-        #expect(abs(left.minY - right.minY) < 1)
+        #expect(left.height > 0 && left.minY > right.minY)
+        #expect(abs(rect("从宏").minX - right.minX) < 1)
         #expect(rect("状态").minY < right.minY)
         #expect(rect("first").minY > rect("second").minY)
         #expect(f.view.string == source)
 
         f.view.setSelectedRange(NSRange(location: offset, length: 0))
         f.layoutHost()
-        #expect(abs(rect("进行").minY - rect("提供").minY) < 1)
+        #expect(rect("进行").minY > rect("提供").minY)
         f.view.insertText("新", replacementRange: f.view.selectedRange())
         f.view.breakUndoCoalescing()
         try await ready(f)
@@ -101,7 +179,7 @@ struct LivePreviewTests {
         #expect(f.view.selectedRange().location == offset + 1)
         #expect(f.view.string == expected)
         #expect(try await f.text() == expected)
-        #expect(abs(rect("进行").minY - rect("新提供").minY) < 1)
+        #expect(rect("进行").minY > rect("新提供").minY)
         f.view.undoManager?.undo()
         try await ready(f)
         #expect(f.view.string == source)
@@ -118,13 +196,13 @@ struct LivePreviewTests {
             var result: [String] = []
             _ = storage.enumerateTextElements(from: nil, options: reverse ? [.reverse] : []) { item in
                 if let paragraph = item as? NSTextParagraph {
-                    result.append(paragraph.attributedString.string.replacingOccurrences(of: "\u{200B}", with: ""))
+                    result.append(paragraph.attributedString.string)
                 }
                 return true
             }
             return result
         }
-        let expected = ["首行次行末行\n", "\n", "one two  \n", "three\n", "\n", "末尾"]
+        let expected = ["首行\n", "次行\n", "末行\n", "\n", "one\n", "two  \n", "three\n", "\n", "末\n", "尾"]
         #expect(elements(false) == expected)
         #expect(elements(true) == Array(expected.reversed()))
         f.view.setSourceMode(true)
@@ -245,8 +323,7 @@ struct LivePreviewTests {
                 try #require(range.location != NSNotFound)
                 return try #require(view.characterLineRect(at: range.location)).minY
             }
-            // 原有软换行照常合段，刚用回车分开的行则应各占一行。
-            #expect(try abs(y("原有") - y("正文")) < 1)
+            #expect(try y("原有") < y("正文"))
             for (a, b) in zip(lines, lines.dropFirst()) {
                 #expect(try y(a) < y(b))
             }
@@ -308,7 +385,7 @@ struct LivePreviewTests {
         #expect(y(end) < y(first))
         f.view.setSourceMode(false)
         try await ready(f)
-        #expect(abs(y(end) - y(first)) < 1)
+        #expect(y(end) < y(first))
         #expect(try await f.text() == source + "末行")
         await f.close()
     }
@@ -320,7 +397,7 @@ struct LivePreviewTests {
             let position = (f.view.string as NSString).range(of: needle)
             return f.view.firstRect(forCharacterRange: position, actualRange: nil).minY
         }
-        #expect(abs(y("开头") - y("继续")) < 1)
+        #expect(y("开头") > y("继续"))
         f.view.setSelectedRange(NSRange(location: 4, length: 0))
         f.view.insertNewline(nil)
         try await ready(f)
@@ -328,15 +405,20 @@ struct LivePreviewTests {
         #expect(y("开头") > y("继续"))
         f.view.deleteBackward(nil)
         try await ready(f)
-        #expect(abs(y("开头") - y("继续")) < 1)
+        #expect(y("开头") > y("继续"))
         f.view.setMarkedText("zai", selectedRange: NSRange(location: 3, length: 0),
                              replacementRange: NSRange(location: NSNotFound, length: 0))
         #expect(f.view.hasMarkedText())
         f.view.insertText("再", replacementRange: NSRange(location: NSNotFound, length: 0))
         try await ready(f)
         #expect(try await f.text() == "开头，\n再继续\n\n下一段")
-        #expect(abs(y("开头") - y("再继续")) < 1)
+        #expect(y("开头") > y("再继续"))
         #expect(y("再继续") > y("下一段"))
+        f.view.setSelectedRange(NSRange(location: 4, length: 0))
+        f.view.deleteBackward(nil)
+        try await ready(f)
+        #expect(try await f.text() == "开头，再继续\n\n下一段")
+        #expect(abs(y("开头") - y("再继续")) < 1)
         await f.close()
     }
 

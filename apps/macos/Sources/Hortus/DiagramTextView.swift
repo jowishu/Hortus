@@ -2099,6 +2099,11 @@ final class NoteLayoutFragment: NSTextLayoutFragment {
             // 非活动分隔线源码隐藏后字形宽度为零，水平细线仍须纳入完整绘制表面。
             rect = rect.union(CGRect(x: 0, y: 0, width: noticeWidth, height: layoutFragmentFrame.height))
         }
+        if headingLevel > 0 {
+            // 标题左侧的 § 在 TextKit 的字形范围以外。
+            rect = rect.union(CGRect(x: -layoutFragmentFrame.minX, y: 0,
+                                     width: max(1, layoutFragmentFrame.minX), height: layoutFragmentFrame.height))
+        }
         if headingLevel == 1 {
             // H1 底部 1 pt 细分割线覆盖正文列宽，纳入绘制表面防止裁切。
             let ruleWidth = max(0, noticeWidth - layoutFragmentFrame.minX)
@@ -2309,16 +2314,38 @@ final class NoteLayoutFragment: NSTextLayoutFragment {
             drawVectorTaskCheckboxes(at: point, in: context)
             NSGraphicsContext.restoreGraphicsState()
         }
+        if headingLevel > 0 { drawHeadingDecoration(at: point, in: context) }
+        drawReason(at: point, in: context)
+    }
+
+    private func drawHeadingDecoration(at point: CGPoint, in context: CGContext) {
+        let line = textLineFragments.first
+        let attributes = line.flatMap { line in
+            line.characterRange.length > 0 ? line.attributedString.attributes(at: line.characterRange.location, effectiveRange: nil) : nil
+        }
+        if let line, let mark = attributes?[.sectionMark] as? NSAttributedString {
+            // 只绘制在首行，使用标题的实际基线，换行时与标题文字悬挂对齐。
+            let x = point.x + line.typographicBounds.minX - ceil(mark.size().width)
+            let baseline = point.y + line.typographicBounds.minY + line.glyphOrigin.y
+            context.saveGState()
+            context.translateBy(x: x, y: baseline)
+            context.scaleBy(x: 1, y: -1)
+            context.textMatrix = .identity
+            context.textPosition = .zero
+            CTLineDraw(CTLineCreateWithAttributedString(mark), context)
+            context.restoreGState()
+        }
         if headingLevel == 1 {
             NSGraphicsContext.saveGraphicsState()
             NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: true)
             NSColor.separatorColor.withAlphaComponent(Self.h1RuleAlpha(dark: isDark, increasedContrast: enhancedContrast)).setFill()
-            let ruleWidth = max(0, noticeWidth - layoutFragmentFrame.minX)
-            CGRect(x: point.x, y: point.y + h1RuleLocalY,
+            let indent = (attributes?[.paragraphStyle] as? NSParagraphStyle)?.firstLineHeadIndent ?? 0
+            let markWidth = max(0, indent - (SourceStyleMask(rawValue: sourceMask).containsAny(.quoteOrCallout) ? quoteTextIndent : 0))
+            let ruleWidth = max(0, noticeWidth - layoutFragmentFrame.minX + markWidth)
+            CGRect(x: point.x - markWidth, y: point.y + h1RuleLocalY,
                    width: ruleWidth, height: Self.h1RuleHeight).fill()
             NSGraphicsContext.restoreGraphicsState()
         }
-        drawReason(at: point, in: context)
     }
 
     private func drawCalloutCard(at point: CGPoint, columnLeft: CGFloat) {

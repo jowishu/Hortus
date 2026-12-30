@@ -3,6 +3,10 @@ import CoreText
 import HortusCore
 import HortusApple
 
+extension NSAttributedString.Key {
+    static let sectionMark = NSAttributedString.Key("HortusSectionMark")
+}
+
 /// macOS 端排版节奏与列表悬挂缩进（仅收口于 macOS 层，不改 apps/apple）。
 enum MacTypography {
     private static let wordJoiner: UTF16.CodeUnit = 0x2060
@@ -504,9 +508,12 @@ enum MacTypography {
         }
 
         var paragraphMask: UInt32 = 0
+        var hasHeadingText = false
         let contentDocRange = NSRange(location: range.location, length: contentLength)
         styling.overlapping(contentDocRange) { run, _ in
             paragraphMask |= run.mask
+            let mask = SourceStyleMask(rawValue: run.mask)
+            if mask.hasHeading && !mask.contains(.marker) { hasHeadingText = true }
         }
         let isFirstParagraph = range.location == 0
         let styleMask = SourceStyleMask(rawValue: paragraphMask)
@@ -532,7 +539,8 @@ enum MacTypography {
             }
         }
 
-        if styleMask.contains(.htmlCenter), isReading || isLivePreview {
+        let centered = styleMask.contains(.htmlCenter) && (isReading || isLivePreview)
+        if centered && headingLevel == 0 {
             let paragraph = paragraphStyle(for: paragraphMask, fontSize: fontSize)
             paragraph.alignment = .center
             if isFirstParagraph { paragraph.paragraphSpacingBefore = 0 }
@@ -546,14 +554,29 @@ enum MacTypography {
             let baseStyle = (source.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
                 ?? paragraphStyle(for: paragraphMask, fontSize: fontSize)
             let needsZeroBefore = isFirstParagraph && baseStyle.paragraphSpacingBefore > 0
-            if !needsZeroBefore && !isQuote { return source }
+            let reserveMark = hasHeadingText && !styleMask.containsAny(.blockCodeOrMeta)
+            if !needsZeroBefore && !isQuote && !reserveMark && !centered { return source }
             let updated = NSMutableAttributedString(attributedString: source)
             let mutable = (baseStyle.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
             if needsZeroBefore { mutable.paragraphSpacingBefore = 0 }
+            if centered { mutable.alignment = .center }
             if isQuote {
                 mutable.firstLineHeadIndent = quoteLeftIndent
                 mutable.headIndent = quoteLeftIndent
                 if calloutTailIndent < 0 { mutable.tailIndent = calloutTailIndent }
+            }
+            // 活动行保留相同缩进，只隐藏 §，避免方向键穿过标题时改变整行位置。
+            // 不插入字符，保留原有 UTF-16 索引、复制内容和光标映射。
+            if reserveMark, let font = styling.style(UInt32(headingLevel) << 24)[.font] as? NSFont {
+                let mark = NSAttributedString(string: "§ ", attributes: [
+                    .font: font, .foregroundColor: increasedContrast ? NSColor.labelColor : NSColor.secondaryLabelColor
+                ])
+                let width = ceil(mark.size().width)
+                mutable.firstLineHeadIndent += width
+                mutable.headIndent += width
+                if isReading || isLivePreview {
+                    updated.addAttribute(.sectionMark, value: mark, range: NSRange(location: 0, length: updated.length))
+                }
             }
             updated.addAttribute(.paragraphStyle, value: mutable, range: NSRange(location: 0, length: updated.length))
             return updated

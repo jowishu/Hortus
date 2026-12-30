@@ -514,6 +514,107 @@ struct M19aTests {
 
     // MARK: - A2.5 H1 极淡底线与低饱和代码配色 WCAG 2.1 定量门禁
 
+    @Test func sectionMarksFollowHeadingSizeWithoutChangingSourceOrSelection() async throws {
+        let source = """
+        # 标题1
+        ## 第一章
+        ### 标题3
+        #### 标题4
+        ##### 标题5
+        ###### 标题6 \(String(repeating: "较长的标题内容", count: 12))
+
+        > ## 引用标题
+
+        ```md
+        ## 代码示例
+        ```
+
+        普通正文
+        """
+        let editing = try EditingTests.Fixture(source)
+        let reading = try ReadingTests.Fixture(source)
+        try await ready(editing)
+        let parking = NSRange(location: try offset("普通正文", in: source), length: 0)
+        editing.view.setSelectedRange(parking)
+        editing.layoutHost()
+        try await reading.start()
+        reading.editing.layoutHost()
+
+        let key = NSAttributedString.Key.sectionMark
+        for view in [reading.view, editing.view] {
+            for (index, title) in ["标题1", "第一章", "标题3", "标题4", "标题5", "标题6", "引用标题"].enumerated() {
+                let level = index == 6 ? 2 : index + 1
+                let location = try offset(title, in: view.string)
+                let para = try paragraph(view, at: location)
+                let mark = try #require(para.attribute(key, at: 0, effectiveRange: nil) as? NSAttributedString)
+                #expect(mark.string == "§ ")
+                let font = try #require(mark.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)
+                #expect(abs(font.pointSize - view.bodyFontSize * MacTypography.headingScale(level: level)) < 0.01)
+                let style = try #require(para.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)
+                let indent = index == 6 ? MacTypography.quoteIndent(fontSize: view.bodyFontSize) : 0
+                #expect(style.firstLineHeadIndent == indent + ceil(mark.size().width))
+                #expect(style.headIndent == style.firstLineHeadIndent)
+                let frag = try fragment(view, at: location)
+                let first = try #require(frag.textLineFragments.first)
+                #expect(frag.renderingSurfaceBounds.minX <= first.typographicBounds.minX - ceil(mark.size().width))
+                if level == 6 {
+                    let second = try #require(frag.textLineFragments.dropFirst().first)
+                    #expect(abs(second.typographicBounds.minX - first.typographicBounds.minX) < 1)
+                    // 只截取标题左侧的符号区域，验证实际绘制且续行不重复。
+                    let width = Int(ceil(mark.size().width))
+                    let appearance = try #require(NSAppearance(named: .aqua))
+                    let image = try renderBitmap(width: width, height: Int(ceil(frag.layoutFragmentFrame.height)),
+                                                 appearance: appearance, background: .white) { context in
+                        frag.draw(at: CGPoint(x: CGFloat(width), y: 0), in: context)
+                    }
+                    func hasInk(_ line: NSTextLineFragment) -> Bool {
+                        let bounds = line.typographicBounds
+                        return (Int(ceil(bounds.minY))..<Int(floor(bounds.maxY))).contains { y in
+                            (0..<width).contains { x in
+                                (image.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB)?.brightnessComponent ?? 1) < 0.9
+                            }
+                        }
+                    }
+                    #expect(hasInk(first))
+                    #expect(!hasInk(second))
+                }
+            }
+            for text in ["普通正文", "代码示例"] {
+                let para = try paragraph(view, at: offset(text, in: view.string))
+                #expect(para.attribute(key, at: 0, effectiveRange: nil) == nil)
+            }
+            #expect(!view.string.contains("§"))
+        }
+
+        let caret = NSRange(location: try offset("第一章", in: source), length: 0)
+        let previewX = try fragment(editing.view, at: caret.location).layoutFragmentFrame.minX
+        editing.view.setSelectedRange(caret)
+        editing.layoutHost()
+        let active = try paragraph(editing.view, at: caret.location)
+        #expect(active.string.hasPrefix("## 第一章"))
+        #expect(try fragment(editing.view, at: caret.location).layoutFragmentFrame.minX == previewX)
+        #expect(active.attribute(key, at: 0, effectiveRange: nil) == nil)
+        #expect(editing.view.selectedRange() == caret)
+        editing.view.setSelectedRange(parking)
+        editing.layoutHost()
+        #expect(try paragraph(editing.view, at: caret.location).attribute(key, at: 0, effectiveRange: nil) != nil)
+        editing.coordinator.update(NoteText(text: source, path: editing.path, vault: editing.vault.path,
+            fontSize: 18, service: editing.service, core: nil, document: editing.document) { _, _ in })
+        try await ready(editing)
+        let resized = try paragraph(editing.view, at: caret.location)
+        let resizedMark = try #require(resized.attribute(key, at: 0, effectiveRange: nil) as? NSAttributedString)
+        let resizedFont = try #require(resizedMark.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)
+        #expect(abs(resizedFont.pointSize - 18 * MacTypography.headingScale(level: 2)) < 0.01)
+        #expect(editing.view.selectedRange() == parking)
+        editing.view.setSourceMode(true)
+        editing.layoutHost()
+        #expect(try paragraph(editing.view, at: caret.location).attribute(key, at: 0, effectiveRange: nil) == nil)
+        #expect(editing.view.string == source)
+        #expect(editing.view.undoManager?.canUndo == false)
+        await reading.close()
+        await editing.close()
+    }
+
     @Test func h1FaintRuleAndCodeSyntaxPaletteWCAGContrastGates() throws {
         // 1. H1 极淡呼吸底线透明度规格
         #expect(abs(NoteLayoutFragment.h1RuleAlpha(dark: false, increasedContrast: false) - 0.11) < 0.005)
@@ -550,6 +651,13 @@ struct M19aTests {
         canvas.appearance = appearance
         let width = max(1, Int(ceil(canvas.bounds.width)))
         let height = max(1, Int(ceil(canvas.bounds.height)))
+        return try renderBitmap(width: width, height: height, appearance: appearance, background: background) { _ in
+            canvas.draw(canvas.bounds)
+        }
+    }
+
+    private func renderBitmap(width: Int, height: Int, appearance: NSAppearance, background: NSColor,
+                              draw: (CGContext) -> Void) throws -> NSBitmapImageRep {
         let rep = try #require(NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height,
             bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
@@ -566,7 +674,7 @@ struct M19aTests {
         appearance.performAsCurrentDrawingAppearance {
             background.setFill()
             NSRect(x: 0, y: 0, width: width, height: height).fill()
-            canvas.draw(canvas.bounds)
+            draw(cg)
         }
         flipped.flushGraphics()
         NSGraphicsContext.restoreGraphicsState()

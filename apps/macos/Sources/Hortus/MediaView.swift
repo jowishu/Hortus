@@ -263,6 +263,10 @@ final class TableCanvas: NSView {
             var linksForCell: [TableCellLink] = []
             var tagsForCell: [TableCellTag] = []
             let text = NSMutableAttributedString(string: cell.text, attributes: styling.style(header))
+            if cell.runs.isEmpty {
+                SourceStyling.applyChineseFont(to: text, range: NSRange(location: 0, length: text.length),
+                                               mask: SourceStyleMask(rawValue: header))
+            }
             for run in cell.runs {
                 let range = NSRange(location: Int(run.start), length: Int(run.length))
                 guard NSMaxRange(range) <= text.length else { continue }
@@ -297,6 +301,7 @@ final class TableCanvas: NSView {
                     }
                 }
                 text.setAttributes(styling.style(mask.rawValue), range: range)
+                SourceStyling.applyChineseFont(to: text, range: range, mask: mask)
             }
             if index < math.count {
                 for formula in math[index] {
@@ -379,6 +384,8 @@ final class TableCanvas: NSView {
             let display = source.replacingOccurrences(of: "<br>", with: "\n")
                 .replacingOccurrences(of: "\\|", with: "|")
             let attr = NSMutableAttributedString(string: display, attributes: styling.style(header))
+            SourceStyling.applyChineseFont(to: attr, range: NSRange(location: 0, length: attr.length),
+                                           mask: SourceStyleMask(rawValue: header))
             let paragraph = NSMutableParagraphStyle()
             paragraph.lineSpacing = 4
             paragraph.alignment = model.alignments[column].textAlignment
@@ -875,6 +882,7 @@ final class MediaView: NSView, @preconcurrency QLPreviewPanelDataSource {
     let vault: String
     private(set) var renderWidth: Double
     private(set) var renderSize: Double
+    private(set) var renderChineseFont = ReadingColumnLayout.writing.chineseFont
     private(set) var renderBodyFont: String?
     private(set) var renderCodeFont: String?
     private(set) var knowledgeVersion: Int
@@ -963,9 +971,10 @@ final class MediaView: NSView, @preconcurrency QLPreviewPanelDataSource {
                 let paragraph = NSMutableParagraphStyle()
                 paragraph.alignment = .center
                 paragraph.lineBreakMode = .byWordWrapping
-                let text = NSAttributedString(string: caption, attributes: [
+                let text = NSMutableAttributedString(string: caption, attributes: [
                     .font: font, .foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: paragraph
                 ])
+                SourceStyling.applyChineseFont(to: text, range: NSRange(location: 0, length: text.length), mask: [])
                 // 小图标也要能容纳一行文字，图片与图注保持同一中轴。
                 contentWidth = max(pixels.width, min(width, font.pointSize * 8))
                 let measured = text.boundingRect(
@@ -1024,6 +1033,7 @@ final class MediaView: NSView, @preconcurrency QLPreviewPanelDataSource {
                   scrollerStyle: NSScroller.Style = NSScroller.preferredScrollerStyle,
                   bodyFont: String? = nil, codeFont: String? = nil) -> Bool {
         guard self.vault == vault, renderSize == size,
+              renderChineseFont == ReadingColumnLayout.writing.chineseFont,
               renderBodyFont == bodyFont, renderCodeFont == codeFont else { return false }
         guard prepared.reason == next.reason, prepared.version == next.version,
               prepared.imageSize == next.imageSize else { return false }
@@ -1065,6 +1075,7 @@ final class MediaView: NSView, @preconcurrency QLPreviewPanelDataSource {
         self.prepared = next
         self.renderWidth = width
         self.renderSize = size
+        self.renderChineseFont = ReadingColumnLayout.writing.chineseFont
         self.renderBodyFont = bodyFont
         self.renderCodeFont = codeFont
         self.knowledgeVersion = knowledgeVersion
@@ -1560,6 +1571,7 @@ extension DiagramTextView {
                 let id = ObjectIdentifier(candidate)
                 if consumedIDs.contains(id) { continue }
                 if candidate.vault == vault && candidate.renderSize == size
+                    && candidate.renderChineseFont == ReadingColumnLayout.writing.chineseFont
                     && candidate.renderBodyFont == bodyFont && candidate.renderCodeFont == codeFont {
                     bucket.remove(at: idx)
                     tableBuckets[blockId] = bucket

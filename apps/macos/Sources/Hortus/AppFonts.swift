@@ -186,6 +186,49 @@ enum AppFonts {
         return systemBodyFont(size: size, weight: weight, italic: italic)
     }
 
+    /// 按完整字素分段，返回 TextKit 使用的 UTF-16 范围。保留异体选择符、组合字符与 emoji。
+    static func chineseRanges(in text: String, offset: Int = 0) -> [NSRange] {
+        var ranges: [NSRange] = []
+        var start: Int?
+        var cursor = offset
+        for character in text {
+            let chinese: Bool
+            switch character.unicodeScalars.first!.value {
+            case 0x3400...0x4DBF, 0x4E00...0x9FFF, 0xF900...0xFAFF,
+                 0x20000...0x2FA1F, 0x30000...0x3347F, 0x3000...0x303F,
+                 0xFF01...0xFF60, 0x2014, 0x2018...0x2019, 0x201C...0x201D, 0x2026:
+                chinese = true
+            default:
+                chinese = false
+            }
+            if chinese {
+                if start == nil { start = cursor }
+            } else if let lower = start {
+                ranges.append(NSRange(location: lower, length: cursor - lower))
+                start = nil
+            }
+            cursor += character.utf16.count
+        }
+        if let start { ranges.append(NSRange(location: start, length: cursor - start)) }
+        return ranges
+    }
+
+    static func applyChineseFont(to text: NSMutableAttributedString, range: NSRange, family: String?,
+                                 size: CGFloat, weight: NSFont.Weight = .regular, italic: Bool = false) {
+        guard let family, range.length > 0 else { return }
+        let fragment = (text.string as NSString).substring(with: range)
+        let spans = chineseRanges(in: fragment, offset: range.location)
+        guard !spans.isEmpty, bodyFontAvailability(family: family) == .installed else { return }
+        let font = bodyFont(family: family, size: size, weight: weight, italic: italic)
+        for span in spans {
+            text.addAttribute(.font, value: font, range: span)
+            if italic {
+                if hasItalicTrait(font) { text.removeAttribute(.obliqueness, range: span) }
+                else { text.addAttribute(.obliqueness, value: 0.12, range: span) }
+            }
+        }
+    }
+
     /// 解析代码字体：必须同时满足 `.traitMonoSpace` 与 ASCII 实测等宽校验，否则回退 SF Mono。
     static func codeFont(
         family: String?,

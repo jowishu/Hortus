@@ -414,7 +414,7 @@ private struct AppearanceSettingsView: View {
                 }
                 VStack(alignment: .leading, spacing: 8) {
                     FontFamilyPicker(
-                        label: L10n.string("Body font"),
+                        label: L10n.string("English body font"),
                         selection: $model.bodyFont,
                         families: model.bodyFontFamilies,
                         localizedNames: model.localizedFontNames,
@@ -424,12 +424,33 @@ private struct AppearanceSettingsView: View {
                         accessibilityIdentifier: "settings-body-font-picker",
                         externalPresented: bodyPopoverBinding
                     )
-                    FontSamplePreview(
-                        text: L10n.string("The quick brown fox jumps over the lazy dog 0123456789"),
-                        font: AppFonts.bodySwiftUIFont(family: model.bodyFont, size: previewSize)
-                    )
                     if model.bodyFontAvailability == .notInstalled {
                         Label(L10n.string("This font is not installed; body text falls back to SF Pro."),
+                              systemImage: "exclamationmark.triangle")
+                            .font(.callout)
+                            .foregroundStyle(.orange)
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 8) {
+                    let availability = AppFonts.bodyFontAvailability(family: model.writing.chineseFont)
+                    FontFamilyPicker(
+                        label: L10n.string("Chinese body font"),
+                        selection: $model.writing.chineseFont,
+                        families: model.bodyFontFamilies,
+                        localizedNames: model.localizedFontNames,
+                        defaultLabel: L10n.string("Follow body font"),
+                        availability: availability,
+                        loading: model.fontsLoading,
+                        accessibilityIdentifier: "settings-chinese-font-picker"
+                    )
+                    FontSamplePreview(
+                        text: "在 Apple Silicon 上运行 SGLang，延迟为 12 ms。",
+                        font: AppFonts.bodySwiftUIFont(family: model.bodyFont, size: previewSize),
+                        chineseFamily: model.writing.chineseFont, size: previewSize
+                    )
+                    if availability == .notInstalled {
+                        Label(L10n.string("Chinese font unavailable. Using the body font."),
                               systemImage: "exclamationmark.triangle")
                             .font(.callout)
                             .foregroundStyle(.orange)
@@ -501,10 +522,12 @@ private struct TypographyPreview: View {
             }
             GeometryReader { proxy in
                 VStack(alignment: .leading, spacing: model.writing.paragraphSpacing) {
-                    Text(L10n.string("Morning light reaches the desk. I open my notebook and write down a thought before the day begins."))
+                    Text(FontSamplePreview.sample(L10n.string("Morning light reaches the desk. I open my notebook and write down a thought before the day begins."),
+                                                  chineseFamily: model.writing.chineseFont, size: size))
                         .lineSpacing(spacing)
                         .lineLimit(2)
-                    Text(L10n.string("A few quiet minutes are enough to begin."))
+                    Text(FontSamplePreview.sample(L10n.string("A few quiet minutes are enough to begin."),
+                                                  chineseFamily: model.writing.chineseFont, size: size))
                         .lineLimit(1)
                 }
                 .font(AppFonts.bodySwiftUIFont(family: model.bodyFont, size: size))

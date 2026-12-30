@@ -1,6 +1,70 @@
 {
   "sourceLanguage": "en",
   "strings": {
+    "English body font": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "English body font"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "英文正文字体"
+          }
+        }
+      }
+    },
+    "Chinese body font": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chinese body font"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "中文正文字体"
+          }
+        }
+      }
+    },
+    "Follow body font": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Follow body font"
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "沿用正文字体"
+          }
+        }
+      }
+    },
+    "Chinese font unavailable. Using the body font.": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chinese font unavailable. Using the body font."
+          }
+        },
+        "zh-Hans": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "中文字体未安装，已沿用正文字体。"
+          }
+        }
+      }
+    },
     "Only Markdown files can be opened in folder mode.": {
       "localizations": {
         "en": {

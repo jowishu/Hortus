@@ -706,7 +706,59 @@ struct LivePreviewTests {
 
     // MARK: - A2-⑥：中文 IME 组合输入期间不破坏 markedRange() 与提交
 
+    @Test func mixedBodyFontsKeepCodeAndDocumentIntact() async throws {
+        let saved = ReadingColumnLayout.writing
+        defer { ReadingColumnLayout.writing = saved }
+        let source = "Start\n\n👨‍💻 中文，SGLang 42 **加粗** `行内code`\n\n~~~swift\n// 代码\n~~~\n"
+        let f = try ReadingTests.Fixture(source)
+        try await ready(f.editing)
+        f.view.setSelectedRange(NSRange(location: 0, length: 0))
+        func font(_ token: String) throws -> NSFont {
+            let paragraph = try paragraphAttributedString(in: f.view, forLineContaining: token)
+            let index = (paragraph.string as NSString).range(of: token).location
+            try #require(index != NSNotFound)
+            return try #require(paragraph.attribute(.font, at: index, effectiveRange: nil) as? NSFont)
+        }
+
+        let regular = try font("SGLang")
+        let mono = try font("行内")
+        let family = "Songti SC"
+        let chinese = AppFonts.bodyFont(family: family, size: regular.pointSize)
+        #expect(chinese.familyName != regular.familyName)
+        ReadingColumnLayout.writing.chineseFont = family
+        f.editing.layoutHost()
+        func checkFonts() throws {
+            #expect(try font("中文").fontName == chinese.fontName)
+            #expect(try font("，").fontName == chinese.fontName)
+            #expect(try font("SGLang").fontName == regular.fontName)
+            #expect(try font("42").fontName == regular.fontName)
+            let bold = AppFonts.bodyFont(family: family, size: regular.pointSize, weight: .bold)
+            #expect(try font("加粗").fontName == bold.fontName)
+            #expect(try font("行内").fontName == mono.fontName)
+            #expect(try font("代码").fontName == mono.fontName)
+        }
+        try checkFonts()
+        #expect(f.view.string == source)
+        #expect(f.view.selectedRange().location == 0)
+        try await f.start()
+        try checkFonts()
+        ReadingColumnLayout.writing.chineseFont = "Missing-Hortus-Family"
+        #expect(try font("中文").fontName == regular.fontName)
+        #expect(try await f.editing.text() == source)
+        #expect(!f.document.dirty)
+        await f.close()
+    }
+
+    @Test func chineseRangesRespectUTF16AndGraphemeBoundaries() {
+        let text = "👩‍💻𠀀中\u{E0100}，API 12。"
+        let ranges = AppFonts.chineseRanges(in: text)
+        #expect(ranges.map { (text as NSString).substring(with: $0) } == ["𠀀中\u{E0100}，", "。"])
+    }
+
     @Test func chineseIMECompositionFreezesLivePreviewInvalidationAndPreservesMarkedRange() async throws {
+        let saved = ReadingColumnLayout.writing
+        defer { ReadingColumnLayout.writing = saved }
+        ReadingColumnLayout.writing.chineseFont = "Songti SC"
         let source = "# 标题\n正文 **加粗** 词\n- 列表项\n"
         let f = try EditingTests.Fixture(source)
         try await ready(f)

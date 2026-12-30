@@ -276,11 +276,23 @@ struct FontSamplePreview: View {
     @Environment(\.colorSchemeContrast) private var contrast
     let text: String
     let font: Font
+    var chineseFamily: String?
+    var size: CGFloat = 15
+
+    static func sample(_ text: String, chineseFamily: String?, size: CGFloat) -> AttributedString {
+        var value = AttributedString(text)
+        guard AppFonts.bodyFontAvailability(family: chineseFamily) == .installed else { return value }
+        let font = AppFonts.bodySwiftUIFont(family: chineseFamily, size: size)
+        for span in AppFonts.chineseRanges(in: text) {
+            if let range = Range(span, in: value) { value[range].font = font }
+        }
+        return value
+    }
 
     var body: some View {
         let increased = contrast == .increased
         let shape = RoundedRectangle(cornerRadius: ChromeMetrics.compactRowRadius, style: .continuous)
-        Text(text)
+        Text(Self.sample(text, chineseFamily: chineseFamily, size: size))
             .font(font)
             .foregroundStyle(.primary)
             .lineLimit(1)

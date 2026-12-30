@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-pub const DEFAULT_CONFIG: &str = "# Hortus 通用设置；布局与会话分别保存在 layout.toml 和系统缓存目录。\n# 正文字号（单位：pt）。\nfont_size = 15.0\ndefault_view = \"reading\"\n\n# body_font = \"Serif\"\n# code_font = \"Monospace\"\n# 终端等宽字体族；留空或删除跟随系统 SF Mono。\n# terminal_font = \"Menlo\"\n\n# Agent 启动模板（当前不启用）。command 是可执行文件；裸命令名按应用启动时的 PATH 查找。\n# args 的每个元素是一个 argv 元素，不做 shell 拆分；\"{guide}\" 会替换成完整的内置指南。\n# 含路径分隔符的 command 必须是绝对路径。\n# [agent]\n# command = \"codex\"\n# args = [\"{guide}\"]\n";
+pub const DEFAULT_CONFIG: &str = "# Hortus 通用设置；布局与会话分别保存在 layout.toml 和系统缓存目录。\n# 正文字号（单位：pt）。\nfont_size = 15.0\ndefault_view = \"reading\"\n\n# body_font = \"Serif\"\n# macOS 中文正文可单独指定字体，留空沿用正文。\n# chinese_font = \"PingFang SC\"\n# code_font = \"Monospace\"\n# 终端等宽字体族；留空或删除跟随系统 SF Mono。\n# terminal_font = \"Menlo\"\n\n# Agent 启动模板（当前不启用）。command 是可执行文件；裸命令名按应用启动时的 PATH 查找。\n# args 的每个元素是一个 argv 元素，不做 shell 拆分；\"{guide}\" 会替换成完整的内置指南。\n# 含路径分隔符的 command 必须是绝对路径。\n# [agent]\n# command = \"codex\"\n# args = [\"{guide}\"]\n";
 
 /// 内置 Agent 指南；CLI 与 FFI 共用同一份文本。
 pub const AGENT_GUIDE: &str = include_str!("../agent-guide.md");
@@ -510,6 +510,7 @@ pub struct EditableConfigInput {
 /// macOS 写作与窗口偏好。单项无效时只回退该项，其他平台保存时保留这些键。
 #[derive(Clone, Debug, PartialEq)]
 pub struct WritingSettings {
+    pub chinese_font: Option<String>,
     pub line_height: f64,
     pub paragraph_spacing: f64,
     pub scroll_past_end: bool,
@@ -523,6 +524,7 @@ pub struct WritingSettings {
 impl Default for WritingSettings {
     fn default() -> Self {
         Self {
+            chinese_font: None,
             line_height: 1.6,
             paragraph_spacing: 8.0,
             scroll_past_end: true,
@@ -546,6 +548,11 @@ impl WritingSettings {
                 .filter(|n| bounds.contains(n))
         };
         Self {
+            chinese_font: normalized_font(
+                "chinese_font",
+                doc.get("chinese_font").and_then(|v| v.as_str()),
+            )
+            .unwrap_or_default(),
             line_height: number("line_height", 1.0..=2.5).unwrap_or(defaults.line_height),
             paragraph_spacing: number("paragraph_spacing", 0.0..=40.0)
                 .unwrap_or(defaults.paragraph_spacing),
@@ -583,6 +590,11 @@ impl WritingSettings {
             || !matches!(self.standalone_default_view.as_str(), "reading" | "editing")
         {
             return Err(io::Error::other("config.writing_settings_invalid"));
+        }
+        if let Some(font) = normalized_font("chinese_font", self.chinese_font.as_deref())? {
+            set_value(table, "chinese_font", font.into());
+        } else {
+            table.remove("chinese_font");
         }
         set_value(table, "line_height", self.line_height.into());
         set_value(table, "paragraph_spacing", self.paragraph_spacing.into());
@@ -3782,6 +3794,7 @@ path = "/tmp/example"
             }
         );
         let custom = WritingSettings {
+            chinese_font: Some("PingFang SC".into()),
             line_height: 1.8,
             paragraph_spacing: 0.0,
             scroll_past_end_ratio: 0.75,
@@ -3795,6 +3808,15 @@ path = "/tmp/example"
         assert!(doc.to_string().contains("# keep"));
         assert_eq!(doc["other"]["x"].as_integer(), Some(1));
         assert_eq!(WritingSettings::read(&doc), custom);
+        defaults.clone().write(doc.as_table_mut()).unwrap();
+        assert!(!doc.contains_key("chinese_font"));
+        doc["chinese_font"] = toml_edit::value("  Songti SC ");
+        assert_eq!(
+            WritingSettings::read(&doc).chinese_font.as_deref(),
+            Some("Songti SC")
+        );
+        doc["chinese_font"] = toml_edit::value("invalid\nfont");
+        assert_eq!(WritingSettings::read(&doc).chinese_font, None);
         assert!(
             WritingSettings {
                 line_height: f64::NAN,

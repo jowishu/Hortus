@@ -2149,12 +2149,21 @@ final class SourceStyling {
         let hc = view.increasedContrast
         let useInlinePills = !isMmd && !view.sourceMode && (view.isReading || view.shouldUseLivePreview(for: range))
         let codeMask: UInt32 = isMmd ? SourceStyleMask.codeBlock.rawValue : 0
-        func apply(_ attributes: [NSAttributedString.Key: Any], _ target: NSRange) {
+        let splitFonts = !view.sourceMode && !isMmd && ReadingColumnLayout.writing.chineseFont != nil
+        func apply(_ attributes: [NSAttributedString.Key: Any], _ target: NSRange, mask: UInt32) {
+            func set(_ start: Int, _ end: Int) {
+                guard start < end else { return }
+                let local = NSRange(location: start - range.location, length: end - start)
+                result.setAttributes(attributes, range: local)
+                if splitFonts {
+                    Self.applyChineseFont(to: result, range: local, mask: SourceStyleMask(rawValue: mask))
+                }
+            }
             let blocked = marked.location == NSNotFound ? NSRange(location: 0, length: 0) : NSIntersectionRange(marked, target)
-            if blocked.length == 0 { result.setAttributes(attributes, range: NSRange(location: target.location - range.location, length: target.length)) }
+            if blocked.length == 0 { set(target.location, NSMaxRange(target)) }
             else {
-                if target.location < blocked.location { result.setAttributes(attributes, range: NSRange(location: target.location - range.location, length: blocked.location - target.location)) }
-                if NSMaxRange(target) > NSMaxRange(blocked) { result.setAttributes(attributes, range: NSRange(location: NSMaxRange(blocked) - range.location, length: NSMaxRange(target) - NSMaxRange(blocked))) }
+                set(target.location, blocked.location)
+                set(NSMaxRange(blocked), NSMaxRange(target))
             }
         }
         func styledAttributes(for maskValue: UInt32, at location: Int) -> [NSAttributedString.Key: Any] {
@@ -2179,10 +2188,17 @@ final class SourceStyling {
             }
             return attrs
         }
-        apply(style(codeMask, sourceMode: view.sourceMode), range)
+        let base = style(codeMask, sourceMode: view.sourceMode)
+        var cursor = range.location
+        func fillGap(to end: Int) {
+            if cursor < end { apply(base, NSRange(location: cursor, length: end - cursor), mask: codeMask) }
+        }
         let paraNS = result.string as NSString
         overlapping(range) { run, intersection in
-            apply(styledAttributes(for: run.mask | codeMask, at: intersection.location), intersection)
+            fillGap(to: intersection.location)
+            cursor = NSMaxRange(intersection)
+            let mask = run.mask | codeMask
+            apply(styledAttributes(for: mask, at: intersection.location), intersection, mask: mask)
             let runStyle = SourceStyleMask(rawValue: run.mask)
             if useInlinePills && runStyle.contains(.tag) && !runStyle.containsAny([.codeBlock, .fencedCode, .marker]) {
                 let localStart = intersection.location - range.location
@@ -2209,9 +2225,10 @@ final class SourceStyling {
                 let missing = unresolved[index]
                 if missing.location >= NSMaxRange(intersection) { break }
                 let missingTarget = NSIntersectionRange(missing, intersection)
-                apply(styledAttributes(for: run.mask | codeMask | SourceStyleMask.unresolved.rawValue, at: missingTarget.location), missingTarget)
+                apply(styledAttributes(for: mask | SourceStyleMask.unresolved.rawValue, at: missingTarget.location), missingTarget, mask: mask)
             }
         }
+        fillGap(to: NSMaxRange(range))
         let showMarkers = view.isMarkdownDocument && !view.sourceMode
         if !isMmd,
            let block = codeBlock(overlapping: range),
@@ -2366,6 +2383,21 @@ final class SourceStyling {
         guard end > start else { return nil }
         return NSRange(location: start, length: end - start)
     }
+    private static func fontWeight(for mask: SourceStyleMask) -> NSFont.Weight {
+        if mask.containsAny(.code) { return .regular }
+        if mask.hasHeading { return (mask.headingLevel <= 2 || mask.contains(.strong)) ? .bold : .semibold }
+        if mask.contains(.calloutTitle) { return .semibold }
+        return mask.contains(.strong) ? .bold : .regular
+    }
+
+    static func applyChineseFont(to text: NSMutableAttributedString, range: NSRange, mask: SourceStyleMask) {
+        guard let family = ReadingColumnLayout.writing.chineseFont, range.length > 0,
+              !mask.containsAny([.code, .blockCodeOrMeta, .marker]),
+              let font = text.attribute(.font, at: range.location, effectiveRange: nil) as? NSFont else { return }
+        AppFonts.applyChineseFont(to: text, range: range, family: family, size: font.pointSize,
+                                  weight: fontWeight(for: mask), italic: mask.contains(.emphasis))
+    }
+
     func style(_ mask: UInt32, sourceMode: Bool? = nil) -> [NSAttributedString.Key: Any] {
         let useSourceMode = sourceMode ?? isSourceMode
         if useSourceMode {
@@ -2408,18 +2440,7 @@ final class SourceStyling {
         let isCode = styleMask.containsAny(.code)
         let isItalic = styleMask.contains(.emphasis)
         let resolvedSize = heading > 0 ? fontSize * MacTypography.headingScale(level: heading) : fontSize
-        let weight: NSFont.Weight
-        if isCode {
-            weight = .regular
-        } else if heading > 0 {
-            weight = (heading <= 2 || styleMask.contains(.strong)) ? .bold : .semibold
-        } else if styleMask.contains(.calloutTitle) {
-            weight = .semibold
-        } else if styleMask.contains(.strong) {
-            weight = .bold
-        } else {
-            weight = .regular
-        }
+        let weight = Self.fontWeight(for: styleMask)
         let resolvedFont = isCode
             ? AppFonts.codeFont(family: codeFontFamily, size: resolvedSize, weight: weight, italic: isItalic)
             : AppFonts.bodyFont(family: bodyFontFamily, size: resolvedSize, weight: weight, italic: isItalic)

@@ -21,6 +21,7 @@ enum ReadingColumnLayout {
             guard oldValue != writing else { return }
             let typographyChanged = oldValue.lineHeight != writing.lineHeight
                 || oldValue.paragraphSpacing != writing.paragraphSpacing
+                || oldValue.chineseFont != writing.chineseFont
             if typographyChanged { typographyRevision &+= 1 }
             if typographyChanged || oldValue.scrollPastEnd != writing.scrollPastEnd
                 || oldValue.scrollPastEndRatio != writing.scrollPastEndRatio {

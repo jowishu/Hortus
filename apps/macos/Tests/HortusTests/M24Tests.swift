@@ -249,10 +249,11 @@ struct M24Tests {
         )
         #expect(noHits.isEmpty)
 
-        // 三项独立保存并保留文件注释、行内注释、未知键、[[vault]] 与 [[agent.profiles]]
+        // 四项独立保存并保留文件注释、行内注释、未知键、[[vault]] 与 [[agent.profiles]]
         let codeCandidate = try #require(model.fontFamilies.first { $0.caseInsensitiveCompare("Menlo") == .orderedSame } ?? model.fontFamilies.first)
         let termCandidate = model.fontFamilies.first { $0.caseInsensitiveCompare("Courier New") == .orderedSame } ?? codeCandidate
         model.bodyFont = "Georgia"
+        model.writing.chineseFont = "PingFang SC"
         model.codeFont = codeCandidate
         model.terminalFont = termCandidate
         await model.save()
@@ -265,18 +266,24 @@ struct M24Tests {
         #expect(savedAll.contains("[[vault]]"))
         #expect(savedAll.contains("[[agent.profiles]]"))
         #expect(savedAll.contains("body_font = \"Georgia\""))
+        #expect(savedAll.contains("chinese_font = \"PingFang SC\""))
+        #expect(try core.writingSettings().chineseFont == "PingFang SC")
+        let reloaded = SettingsModel(application: application)
+        await reloaded.load()
+        #expect(reloaded.writing.chineseFont == "PingFang SC")
         #expect(savedAll.contains("code_font = \"\(codeCandidate)\""))
         #expect(savedAll.contains("terminal_font = \"\(termCandidate)\""))
         #expect(try core.bodyFont() == "Georgia")
         #expect(try core.codeFont() == codeCandidate)
         #expect(try core.terminalFont() == termCandidate)
 
-        // 仅重置 bodyFont 为系统默认（nil）：只删除 body_font，其余两项与文件结构完好保留
+        // 仅重置 bodyFont 为系统默认（nil）：只删除 body_font，其余三项与文件结构完好保留
         model.bodyFont = nil
         await model.save()
         #expect(!model.statusIsError)
         let afterBodyReset = try String(contentsOf: configURL, encoding: .utf8)
         #expect(!afterBodyReset.contains("body_font"))
+        #expect(afterBodyReset.contains("chinese_font"))
         #expect(afterBodyReset.contains("code_font = \"\(codeCandidate)\""))
         #expect(afterBodyReset.contains("terminal_font = \"\(termCandidate)\""))
         #expect(afterBodyReset.contains("# 顶部配置注释 keep-top"))
@@ -288,6 +295,11 @@ struct M24Tests {
         #expect(!model.statusIsError)
         let afterCodeReset = try String(contentsOf: configURL, encoding: .utf8)
         #expect(!afterCodeReset.contains("code_font"))
+        #expect(afterCodeReset.contains("chinese_font"))
+        model.writing.chineseFont = nil
+        await model.save()
+        #expect(!model.statusIsError)
+        #expect(try core.writingSettings().chineseFont == nil)
         #expect(afterCodeReset.contains("terminal_font = \"\(termCandidate)\""))
     }
 

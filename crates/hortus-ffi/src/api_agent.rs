@@ -163,6 +163,7 @@ impl TryFrom<ApiAgentProfileInfo> for ApiAgentProfile {
 
 #[derive(Clone, Debug, PartialEq, uniffi::Record)]
 pub struct WritingSettingsInfo {
+    pub chinese_font: Option<String>,
     pub line_height: f64,
     pub paragraph_spacing: f64,
     pub scroll_past_end: bool,
@@ -176,6 +177,7 @@ pub struct WritingSettingsInfo {
 impl From<hortus_config::WritingSettings> for WritingSettingsInfo {
     fn from(value: hortus_config::WritingSettings) -> Self {
         Self {
+            chinese_font: value.chinese_font,
             line_height: value.line_height,
             paragraph_spacing: value.paragraph_spacing,
             scroll_past_end: value.scroll_past_end,
@@ -191,6 +193,7 @@ impl From<hortus_config::WritingSettings> for WritingSettingsInfo {
 impl From<WritingSettingsInfo> for hortus_config::WritingSettings {
     fn from(value: WritingSettingsInfo) -> Self {
         Self {
+            chinese_font: value.chinese_font,
             line_height: value.line_height,
             paragraph_spacing: value.paragraph_spacing,
             scroll_past_end: value.scroll_past_end,

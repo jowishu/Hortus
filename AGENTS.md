@@ -1,5 +1,20 @@
 # Working on Hortus
 
+## Editing stability and mandatory regression tests
+
+**Stable input takes priority over preview fidelity.** Apply this rule to every change that can affect editing, including shared Rust and FFI code, typography, rendering, file reloads, toolbars, sidebars and window layout.
+
+- Keep native input responsive. Preserve marked text, selection, undo history and focus. Defer disruptive preview work and saving until IME composition ends. Coalesce duplicate notifications and discard stale asynchronous results.
+- Preserve source line breaks in live preview. Long lines may wrap naturally. Merge soft breaks only in reading mode. Keep line height and baseline stable when typing the first character or mixing Chinese and English.
+- Keep the visible editing line stable as images, formulas, diagrams, tables and code fences expand, collapse or load. Preserve the source position across mode switches and resizing. Respect manual scrolling. Scroll past end adds optional space. Only explicit typewriter mode may automatically center the caret.
+
+### Required before completing an editor change
+
+1. For a bug fix, reproduce the failure and add or extend a regression test that fails before the fix and passes afterward. Cover new behavior and adjacent interactions. Preserve existing assertions unless the intended behavior changes or a measurement error is demonstrated.
+2. Run the affected client's regression suite after the final code change. Use `./tools/test-macos.sh` on macOS, `./tools/test-linux.sh` on Linux and `./tools/test-android.sh` on Android. For shared Rust or FFI changes, also run `cargo test --workspace`. If the standard runner is unavailable, run equivalent tests where possible and document any coverage gaps.
+3. Verify continuous typing at the end of a document, IME commit and cancellation, multiline paste, undo/redo, mode switching, sidebar resizing, manual scrolling and moving into and out of rich blocks. Include delayed rendering and long notes. Use isolated temporary notes. Check text, selection and the caret line's position relative to the usable viewport. Exercise uncovered interactions manually.
+4. Verify the test summary and report commands, results, skips and blockers. Fix regressions and rerun the affected tests. A successful build alone is insufficient. If any required checks fail or cannot run, explicitly mark verification incomplete.
+
 ## Rust workspace
 
 Use rustup stable. On Apple Silicon, prepend the toolchain to `PATH` when needed:

@@ -1826,12 +1826,15 @@ struct NoteText: NSViewRepresentable {
                     }
                     let mediaItems = media.map { NoteMedia(range: NSRange(location: Int($0.block.sourceStart), length: Int($0.block.sourceLength)), prepared: $0) }
                     let blockMathRanges = view.independentBlockMathParagraphRanges(for: preparedEditingMath)
-                    let replacingRanges = rendered.map(\.range) + mediaItems.map(\.range) + blockMathRanges
+                    // 预览准备完成时按最新选区判断。正在编辑的图片仍是普通源码行，
+                    // 既不改变排版高度，也可以作为其他块异步更新时的光标锚点。
+                    let projectedMedia = view.projectedMediaItems(mediaItems)
+                    let replacingRanges = rendered.map(\.range) + projectedMedia.map(\.range) + blockMathRanges
                         + view.collapsedTypography.flatMap(\.hidden)
                     let blocksBefore = view.blocks
-                    let mediaBefore = view.mediaBlocks
-                    let mediaCountBefore = view.mediaViews.count
-                    let mediaSizesBefore = view.mediaViews.map(\.preferredSize)
+                    let previousProjection = Set(view.mediaProjection)
+                    let mediaBefore = view.mediaBlocks.filter { previousProjection.contains($0.range) }
+                    let mediaSizesBefore = view.projectedMediaSizes
                     let projectionBefore = view.diagramStorage?.diagrams
                     let blockHeightsBefore = blocksBefore.map { $0.prepared?.scene.height ?? -1 }
                     let mathHeightsBefore = view.mathViews.map(\.preferredSize.height)
@@ -1843,8 +1846,8 @@ struct NoteText: NSViewRepresentable {
                                 || old.prepared?.scene.height != new.prepared?.scene.height
                                 || old.reason != new.reason
                         }
-                    let mediaGeometryChangedBefore = mediaItems.count != mediaBefore.count
-                        || zip(mediaBefore, mediaItems).contains { old, new in
+                    let mediaGeometryChangedBefore = projectedMedia.count != mediaBefore.count
+                        || zip(mediaBefore, projectedMedia).contains { old, new in
                             old.range != new.range
                                 || old.prepared.reason != new.prepared.reason
                                 || old.prepared.block.columns != new.prepared.block.columns
@@ -1903,8 +1906,9 @@ struct NoteText: NSViewRepresentable {
                         // 初次打开保持图投影；用户后续移动选择才展开。
                         // 异步安装媒体只刷新选区投影，不覆盖用户在等待期间滚动到的小节。
                         if debounce { selectionChanged(updateHeading: false) }
-                        let mediaSizesUnchanged = view.mediaViews.count == mediaCountBefore
-                            && zip(mediaSizesBefore, view.mediaViews.map(\.preferredSize)).allSatisfy { old, new in
+                        let installedSizes = view.projectedMediaSizes
+                        let mediaSizesUnchanged = installedSizes.count == mediaSizesBefore.count
+                            && zip(mediaSizesBefore, installedSizes).allSatisfy { old, new in
                                 abs(old.width - new.width) <= 0.5 && abs(old.height - new.height) <= 0.5
                             }
                         let actualGeometryUnchanged = !diagramGeometryChangedBefore
@@ -3242,6 +3246,8 @@ final class DiagramTextView: NSTextView {
         return (enclosingScrollView as? DiagramScrollView)?.hasSettledWidth ?? true
     }
     var formulaTooltips: [NSView.ToolTipTag: String] = [:]
+    private(set) var imageTooltips: [NSView.ToolTipTag: String] = [:]
+    private(set) var imageWarningRects: [CGRect] = []
     var mathViews: [MathBlockView] = [] { didSet { mathParagraphs.removeAll(keepingCapacity: true) } }
     var mathParagraphs: [Int: MathBlockView] = [:]
     var isReading = false
@@ -3434,7 +3440,11 @@ final class DiagramTextView: NSTextView {
         } else {
             targetLoc = location
         }
-        guard let fragment = manager.textLayoutFragment(for: targetLoc) else { return nil }
+        guard let fragment = manager.textLayoutFragment(for: targetLoc) else {
+            // 文末右括号之后的插入点没有对应字符，TextKit 可能只返回插入矩形。
+            return isLivePreviewDocument && clampedPosition == sourceUTF16Length
+                ? insertionRect(at: location, in: manager) : nil
+        }
         if let noteFragment = fragment as? NoteLayoutFragment, noteFragment.replacement != nil {
             return fragment.layoutFragmentFrame.offsetBy(dx: textContainerInset.width, dy: textContainerInset.height)
         }
@@ -3758,6 +3768,12 @@ final class DiagramTextView: NSTextView {
     var mediaBlocks: [NoteMedia] = []
     var mediaViews: [MediaView] = []
     var mediaProjection: [NSRange] = []
+    fileprivate var projectedMediaSizes: [CGSize] {
+        let projected = Set(mediaProjection)
+        return zip(mediaBlocks, mediaViews).compactMap { item, media in
+            projected.contains(item.range) ? media.preferredSize : nil
+        }
+    }
     var editingTypography = EditingTypography()
     var collapsedTypography: [EditingTypography.Block] = []
     var mediaPaintedAt = 0.0
@@ -3980,7 +3996,7 @@ final class DiagramTextView: NSTextView {
         sortedInlineMathLocations = []
         inlineMathInvalidation = nil
         mathParagraphs.removeAll(keepingCapacity: true)
-        clearFormulaTooltips()
+        clearPreviewTooltips()
         clearCodeHeaderControls()
         blocks = []
         expanded = []
@@ -5342,11 +5358,62 @@ final class DiagramTextView: NSTextView {
         } else { return .zero }
         return window.convertToScreen(convert(rect, to: nil))
     }
-    func clearFormulaTooltips() {
-        for tag in formulaTooltips.keys { removeToolTip(tag) }; formulaTooltips = [:]
+    func clearPreviewTooltips() {
+        for tag in formulaTooltips.keys { removeToolTip(tag) }
+        for tag in imageTooltips.keys { removeToolTip(tag) }
+        formulaTooltips.removeAll(keepingCapacity: true)
+        imageTooltips.removeAll(keepingCapacity: true)
+        imageWarningRects.removeAll(keepingCapacity: true)
     }
     @objc func view(_ view: NSView, stringForToolTip tag: NSView.ToolTipTag, point: NSPoint, userData data: UnsafeMutableRawPointer?) -> String {
-        formulaTooltips[tag] ?? ""
+        formulaTooltips[tag] ?? imageTooltips[tag] ?? ""
+    }
+
+    // 提示只覆盖可见路径，不修改 NSTextStorage、选区或段落高度。
+    private func updateImageWarnings(_ manager: NSTextLayoutManager, content: NSTextContentManager) {
+        guard isLivePreviewDocument, !mediaBlocks.isEmpty, let text = textStorage?.mutableString,
+              let viewport = manager.textViewportLayoutController.viewportRange else { return }
+        let start = content.offset(from: content.documentRange.location, to: viewport.location)
+        let end = content.offset(from: content.documentRange.location, to: viewport.endLocation)
+        for (item, media) in zip(mediaBlocks, mediaViews) where item.isImage {
+            let reason = media.imageFailureReason
+            let path = item.prepared.block.imageTarget
+            guard reason.hasPrefix("image."), !path.isEmpty, !path.hasSuffix("/"),
+                  item.range.location < end, NSMaxRange(item.range) > start,
+                  NSMaxRange(item.range) <= text.length, !isLineActiveForEditing(item.range) else { continue }
+            let target = text.range(of: path, options: .backwards, range: item.range)
+            guard target.location != NSNotFound,
+                  let from = content.location(content.documentRange.location, offsetBy: target.location),
+                  let to = content.location(from, offsetBy: target.length),
+                  let range = NSTextRange(location: from, end: to) else { continue }
+            manager.enumerateTextSegments(in: range, type: .standard, options: .rangeNotRequired) { _, segment, _, _ in
+                let rect = segment.offsetBy(dx: self.textContainerOrigin.x, dy: self.textContainerOrigin.y)
+                guard !rect.isEmpty, rect.intersects(self.visibleRect) else { return true }
+                let tag = self.addToolTip(rect, owner: self, userData: nil)
+                self.imageTooltips[tag] = L10n.string(reason)
+                if reason == "image.missing" { self.imageWarningRects.append(rect) }
+                return true
+            }
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        super.draw(dirtyRect)
+        guard !imageWarningRects.isEmpty else { return }
+        NSColor.systemOrange.withAlphaComponent(0.65).setStroke()
+        for rect in imageWarningRects where rect.intersects(dirtyRect) {
+            let wave = NSBezierPath()
+            let y = rect.maxY - 1.5
+            wave.move(to: NSPoint(x: rect.minX, y: y))
+            var x = rect.minX
+            var dy: CGFloat = 1
+            while x < rect.maxX {
+                x = min(x + 2, rect.maxX)
+                wave.line(to: NSPoint(x: x, y: y + dy))
+                dy = -dy
+            }
+            wave.stroke()
+        }
     }
 
     // MARK: 统一拆卸
@@ -5371,7 +5438,7 @@ final class DiagramTextView: NSTextView {
         sortedInlineMathLocations = []
         inlineMathInvalidation = nil
         clearFormulaAccessibility()
-        clearFormulaTooltips()
+        clearPreviewTooltips()
         clearCodeHeaderControls()
         blocks = []
         expanded = []
@@ -5456,7 +5523,7 @@ final class DiagramTextView: NSTextView {
         let oldInlineViews = inlineMathViews
         let retainedInline = Dictionary(oldInlineViews.map { (ObjectIdentifier($0.attachment), $0) }, uniquingKeysWith: { first, _ in first })
         var mounted = Set<ObjectIdentifier>()
-        clearFormulaTooltips()
+        clearPreviewTooltips()
         inlineMathViews = []
         #if DEBUG
         let ensured = ProcessInfo.processInfo.systemUptime
@@ -5616,6 +5683,7 @@ final class DiagramTextView: NSTextView {
                 view.isHidden = false
             }
         }
+        updateImageWarnings(manager, content: content)
         let enumerated = ProcessInfo.processInfo.systemUptime
         // 滚动时保留仍可见的媒体、图表和公式，避免先隐藏再显示触发重绘、布局抖动或滚动目标重置。
         for (ordinal, view) in diagramViews where !visibleDiagrams.contains(ordinal) { view.isHidden = true }

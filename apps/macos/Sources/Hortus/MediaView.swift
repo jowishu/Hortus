@@ -892,7 +892,7 @@ final class MediaView: NSView, @preconcurrency QLPreviewPanelDataSource {
     private(set) var preferredSize: CGSize
     /// 最近一次已通知外层 TextKit 2 布局片段同步过的尺寸，避免先压制通知再对比时丢失高度变化。
     private(set) var lastNotifiedSize: CGSize
-    var onEdit: (() -> Void)?
+    var onEdit: ((_ clickedCaption: Bool) -> Void)?
     var onSelectTableCell: ((Int, Int, CGPoint) -> Void)? {
         didSet { tableCanvas?.onSelectCell = onSelectTableCell }
     }
@@ -923,7 +923,11 @@ final class MediaView: NSView, @preconcurrency QLPreviewPanelDataSource {
     private var decoding: Task<Void, Never>?
     nonisolated(unsafe) private var watchSubscriptions: [MediaFileWatchHub.Subscription] = []
     private var previewItem: NSURL?
-    private var decodeFailed = false
+    private(set) var decodeFailed = false
+    var imageFailureReason: String {
+        guard decodeFailed else { return prepared.reason }
+        return prepared.block.imagePath.lowercased().hasSuffix(".svg") ? "image.svg_unsupported" : "image.decode_failed"
+    }
     private(set) var tableCanvas: TableCanvas?
     private var tableScroll: FormulaScrollView?
     var imagePending: Bool { decoding != nil }
@@ -996,7 +1000,7 @@ final class MediaView: NSView, @preconcurrency QLPreviewPanelDataSource {
         if prepared.reason.isEmpty, !block.imagePath.isEmpty { previewItem = NSURL(fileURLWithPath: block.imagePath) }
         if let table {
             tableCanvas = table
-            table.edit = { [weak self] in self?.onEdit?() }
+            table.edit = { [weak self] in self?.onEdit?(false) }
             if tableScrolls {
                 let scroll = FormulaScrollView(frame: CGRect(origin: .zero, size: CGSize(width: preferredSize.width, height: table.frame.height + tableScrollbarHeight)))
                 scroll.borderType = .noBorder
@@ -1363,7 +1367,7 @@ final class MediaView: NSView, @preconcurrency QLPreviewPanelDataSource {
             }
         } else {
             let block = prepared.block
-            let reason = decodeFailed ? (block.imagePath.lowercased().hasSuffix(".svg") ? "image.svg_unsupported" : "image.decode_failed") : prepared.reason
+            let reason = imageFailureReason
             if reason.hasPrefix("embed.") {
                 (L10n.string(reason, block.imageTarget) as NSString).draw(
                     with: CGRect(x: 0, y: 4, width: bounds.width, height: 20),
@@ -1404,7 +1408,10 @@ final class MediaView: NSView, @preconcurrency QLPreviewPanelDataSource {
             }
             return
         }
-        if let onEdit { onEdit(); return }
+        if let onEdit {
+            onEdit(imageCaption?.frame.contains(convert(event.locationInWindow, from: nil)) == true)
+            return
+        }
         if prepared.reason == "image.remote" {
             let point = convert(event.locationInWindow, from: nil)
             let linkRect = CGRect(x: 0, y: 24, width: bounds.width, height: 24)
@@ -1463,6 +1470,10 @@ final class MediaView: NSView, @preconcurrency QLPreviewPanelDataSource {
 struct NoteMedia {
     var range: NSRange
     let prepared: PreparedMedia
+
+    var isImage: Bool {
+        prepared.block.columns.isEmpty && !prepared.reason.hasPrefix("embed.")
+    }
 }
 
 extension DiagramTextView {
@@ -1479,7 +1490,10 @@ extension DiagramTextView {
                       prepare: ((NoteMedia, MediaView) -> Void)? = nil) {
         guard !next.isEmpty || !mediaBlocks.isEmpty else { return }
         let oldMediaCount = mediaViews.count
-        let oldSizes = mediaViews.map(\.lastNotifiedSize)
+        // 编辑图片说明或路径时，旧预览会被移除。后续视图的数组下标随之变化，
+        // 但仍在排版中的图片可以通过已平移的源码范围匹配。
+        let oldSizes = Dictionary(zip(mediaBlocks, mediaViews).map { ($0.range, $1.lastNotifiedSize) },
+                                  uniquingKeysWith: { first, _ in first })
         let oldSizeByView = Dictionary(uniqueKeysWithValues: mediaViews.map { (ObjectIdentifier($0), $0.lastNotifiedSize) })
         let oldProjection = mediaProjection
         let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
@@ -1618,7 +1632,17 @@ extension DiagramTextView {
             media.onOpenLink = isReading ? onOpenLink : nil
             media.onShowTag = isReading ? onShowTag : nil
             media.onSizeChange = { [weak self, weak media] in self?.invalidateMediaLayout(for: media) }
-            media.onImageDisplayed = { [weak self] in self?.recordMediaDisplay() }
+            media.onImageDisplayed = { [weak self, weak media] in
+                guard let self else { return }
+                if let media, media.decodeFailed, isLivePreviewDocument, !compositionActive,
+                   mediaViews.contains(where: { $0 === media }) {
+                    // 头部可读但像素解码失败，回到源码时保留可见正文的位置。
+                    let anchor = editingCoordinator?.captureMediaLayoutAnchor(excluding: mediaProjection)
+                    updateMediaProjection(selectionChanged: true)
+                    if let anchor { editingCoordinator?.restoreMediaLayoutAnchor(anchor) }
+                }
+                recordMediaDisplay()
+            }
             prepare?(item, media)
             if !isReading {
                 media.onDoubleClickTableCell = nil
@@ -1636,10 +1660,18 @@ extension DiagramTextView {
                 } else {
                     media.onSelectTableCell = nil
                     media.onTableContextMenu = nil
-                    media.onEdit = { [weak self, weak media] in
+                    media.onEdit = { [weak self, weak media] clickedCaption in
                         guard let self, let media, !compositionActive,
                               let index = mediaViews.firstIndex(where: { $0 === media }) else { return }
-                        revealPreviewSource(at: mediaBlocks[index].range.location, frame: media.frame)
+                        let range = mediaBlocks[index].range
+                        if clickedCaption, let text = textStorage?.mutableString, range.length >= 3,
+                           NSMaxRange(range) <= text.length,
+                           text.substring(with: NSRange(location: range.location, length: 2)) == "![",
+                           let caption = media.imageCaption {
+                            revealPreviewSource(at: range.location + 2, frame: media.convert(caption.frame, to: self))
+                        } else {
+                            revealPreviewSource(at: range.location, frame: media.frame)
+                        }
                     }
                 }
             } else {
@@ -1687,21 +1719,17 @@ extension DiagramTextView {
             || mediaViews.contains { oldSizeByView[ObjectIdentifier($0)] == nil }
             || !leftover.isEmpty
         leftover.forEach { $0.detach(); $0.removeFromSuperview() }
-        updateMediaProjection()
+        updateMediaProjection(selectionChanged: !isReading)
         var sizeInvalidated = false
-        if oldProjection == mediaProjection {
-            if mediaViews.count != oldMediaCount {
-                invalidateMediaLayout()
-                sizeInvalidated = true
-            } else {
-                for (index, media) in mediaViews.enumerated() {
-                    let prev = oldSizeByView[ObjectIdentifier(media)] ?? oldSizes[index]
-                    if abs(prev.width - media.preferredSize.width) > 0.5
-                        || abs(prev.height - media.preferredSize.height) > 0.5 {
-                        media.markCurrentSizeNotified()
-                        invalidateMediaLayout(for: media)
-                        sizeInvalidated = true
-                    }
+        if oldProjection == mediaProjection || !isReading {
+            // 光标所在的图片源码没有占用预览高度。重建隐藏视图不能使全文布局失效。
+            let projected = Set(mediaProjection)
+            for (item, media) in zip(mediaBlocks, mediaViews) where projected.contains(item.range) {
+                guard let prev = oldSizeByView[ObjectIdentifier(media)] ?? oldSizes[item.range] else { continue }
+                if abs(prev.width - media.preferredSize.width) > 0.5
+                    || abs(prev.height - media.preferredSize.height) > 0.5 {
+                    invalidateMediaLayout(for: media)
+                    sizeInvalidated = true
                 }
             }
         }
@@ -1715,12 +1743,24 @@ extension DiagramTextView {
               !mediaViews.contains(where: { !$0.isHidden && $0.imagePending }) else { return }
         mediaPaintedAt = ProcessInfo.processInfo.systemUptime
     }
-    func updateMediaProjection(selectionChanged: Bool = false) {
+    func projectedMediaItems(_ items: [NoteMedia]) -> [NoteMedia] {
+        guard !isReading, !items.isEmpty else { return items }
         let selections = selectedRanges.map(\.rangeValue)
+        // 更新选区时，缓存的活动行仍是旧值。用当前选区计算物理行，包括右括号后的插入点。
+        let lines = textStorage.map {
+            LivePreviewProjection.activeLineRanges(in: $0.mutableString, selections: selections, markedRange: markedRange())
+        } ?? []
+        let failedPaths = Set(mediaViews.compactMap { $0.decodeFailed ? $0.prepared.block.imagePath : nil })
         let activeTableRange = !isReading ? tableEditor.activeProjectedRange : nil
         let pendingTableRange = !isReading ? editingCoordinator?.pendingTableEntryRange : nil
-        let projected = mediaBlocks.filter { item in
-            if isReading { return true }
+        return items.filter { item in
+            if item.isImage && isLivePreviewDocument {
+                let image = item.prepared
+                guard image.reason.isEmpty, !image.block.imagePath.isEmpty,
+                      image.imageSize.width > 0, image.imageSize.height > 0,
+                      !failedPaths.contains(image.block.imagePath) else { return false }
+                return !lines.contains { NSIntersectionRange($0, item.range).length > 0 }
+            }
             if let activeTableRange,
                activeTableRange == item.range || NSIntersectionRange(activeTableRange, item.range).length > 0 {
                 return true
@@ -1732,7 +1772,11 @@ extension DiagramTextView {
             return !selections.contains { selection in
                 selection.length == 0 ? NSLocationInRange(selection.location, item.range) : NSIntersectionRange(selection, item.range).length > 0
             }
-        }.map(\.range)
+        }
+    }
+
+    func updateMediaProjection(selectionChanged: Bool = false) {
+        let projected = projectedMediaItems(mediaBlocks).map(\.range)
         guard projected != mediaProjection else { return }
         let previous = mediaProjection
         mediaProjection = projected
@@ -1787,6 +1831,10 @@ extension DiagramTextView {
             mediaViews.firstIndex(where: { $0 === target }).flatMap { index in
                 index < mediaBlocks.count ? mediaBlocks[index].range : nil
             }
+        }
+        if media != nil, !isReading {
+            // 过期或已切回源码的图片不参与当前行布局。
+            guard let targetRange, mediaProjection.contains(targetRange) else { return }
         }
         let editingAnchor: (location: Int, offset: CGFloat)?
         if let media, !isReading, !isEmbedded, tableEditor.activeMediaView !== media {

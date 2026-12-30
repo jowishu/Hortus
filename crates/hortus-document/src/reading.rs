@@ -714,7 +714,10 @@ fn render(
         || spans.iter().any(|(kind, _)| {
             matches!(
                 kind,
-                Kind::Comment
+                Kind::HtmlTag
+                    | Kind::HtmlValue(_)
+                    | Kind::HtmlImage
+                    | Kind::Comment
                     | Kind::OrderedList
                     | Kind::UnorderedList
                     | Kind::Task
@@ -897,12 +900,39 @@ fn render_full_inner(
             }
         }
     }
+    for (kind, r) in spans {
+        match kind {
+            Kind::HtmlTag => suppress[r.clone()].fill(true),
+            Kind::HtmlValue(c) if !suppress[r.start] => {
+                replacements.insert(
+                    r.start,
+                    (r.end, c.to_string(), masks[r.start] & !crate::html::HTML),
+                );
+            }
+            Kind::HtmlImage if !suppress[r.start] => {
+                if let Some(image) = crate::html::image(&text[r.clone()]) {
+                    let mask = masks[r.start] & crate::html::CENTER;
+                    if inline_context {
+                        replacements.insert(r.start, (r.end, image.alt, mask));
+                    } else {
+                        replacements.insert(r.start, (r.end, "\u{fffc}".into(), mask));
+                        attachments.insert(r.start, (r.clone(), media::Kind::Image(image)));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
     // 纯注释行连同换行符一起去掉；段落原有的空白间距仍保留。
     let mut line_start = 0;
     let mut leading_comment = false;
     let mut prefix_suppressed = true;
     for line in markdown::split_lines_inclusive(text) {
         let end = line_start + line.len();
+        let indent = line.len() - line.trim_start_matches([' ', '\t']).len();
+        if indent < line.len() && masks[line_start + indent] & crate::html::HTML != 0 {
+            suppress[line_start..line_start + indent].fill(true);
+        }
         if !line.trim().is_empty()
             && line
                 .char_indices()

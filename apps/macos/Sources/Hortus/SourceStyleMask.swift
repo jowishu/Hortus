@@ -22,6 +22,9 @@ struct SourceStyleMask: OptionSet, Hashable, Sendable {
     static let frontmatter  = Self(rawValue: 1 << 14) // 16384
     static let rule         = Self(rawValue: 1 << 15) // 32768
     static let fencedCode   = Self(rawValue: 1 << 16) // 65536
+    // 第 17 位仅用于源码投影，阅读模型在输出前已解码 HTML 并清除此位。
+    static let htmlToken    = Self(rawValue: 1 << 17)
+    static let htmlCenter   = Self(rawValue: 1 << 23)
     static let wiki         = Self(rawValue: 1 << 18)
     static let unresolved   = Self(rawValue: 1 << 19)
     static let calloutTitle = Self(rawValue: 1 << 20)

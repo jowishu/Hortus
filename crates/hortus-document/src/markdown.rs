@@ -79,12 +79,19 @@ pub enum Kind {
     Frontmatter,
     Rule,
     FencedCode,
+    HtmlTag,
+    HtmlImage,
+    HtmlCenter,
+    HtmlValue(char),
     SoftBreak { space: bool },
 }
 impl Kind {
     pub fn mask(self) -> u32 {
         match self {
             Self::Marker => 1,
+            Self::HtmlTag | Self::HtmlImage => crate::html::HTML | 1,
+            Self::HtmlValue(_) => crate::html::HTML,
+            Self::HtmlCenter => crate::html::CENTER,
             Self::Heading(n) => u32::from(n) << 24,
             Self::Strong => 2,
             Self::Emphasis => 4,
@@ -316,6 +323,7 @@ fn analyze_into(
     let mut list_prefixes: Vec<Range<usize>> = Vec::new();
     let mut math_ranges = Vec::new();
     let mut html_ranges = Vec::new();
+    let mut html = crate::html::Scanner::default();
     let mut callout_lines = Vec::new();
     let mut depth = 0usize;
     let mut prose = false;
@@ -368,6 +376,8 @@ fn analyze_into(
                     html_ranges.push((r.start..r.start + close + 3, 4, 3));
                 }
             }
+            Event::Start(Tag::HtmlBlock) | Event::InlineHtml(_) => html.scan(text, r),
+            Event::Text(_) if source.contains('&') && !protected[r.start] => html.entities(text, r),
             Event::Start(Tag::Heading { level, .. }) => {
                 let trimmed = source.trim_end_matches(['\n', '\r']);
                 let leading = trimmed.len() - trimmed.trim_start().len();
@@ -641,6 +651,12 @@ fn analyze_into(
             }
             _ => {}
         }
+    }
+    for (kind, span) in html.spans {
+        if matches!(kind, Kind::HtmlTag | Kind::HtmlImage | Kind::HtmlValue(_)) {
+            protected[span.clone()].fill(true);
+        }
+        push(spans, kind, span);
     }
     // 合并嵌套列表的重复前缀，再线性扫描公式范围；只隐藏源码范围以内的缩进。
     // 公式前紧邻的缩进仍参与普通正文和块级附件的布局。

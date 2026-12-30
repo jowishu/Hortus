@@ -158,7 +158,23 @@ enum LivePreviewProjection {
         case keep
         case hide
         case replace(UTF16.CodeUnit, mask: UInt32)
+        case html(String, length: Int, mask: UInt32)
         case calloutTitle(UTF16.CodeUnit?)
+    }
+
+    private static let entities = [
+        "emsp": "\u{2003}", "ensp": "\u{2002}", "nbsp": "\u{a0}", "amp": "&", "lt": "<", "gt": ">",
+        "quot": "\"", "apos": "'", "copy": "©", "reg": "®", "mdash": "—", "ndash": "–"
+    ]
+
+    private static func htmlValue(_ token: String) -> String? {
+        if token.first == "<" { return token.prefix(3).lowercased() == "<br" ? "\u{2028}" : "▧" }
+        let name = String(token.dropFirst().dropLast())
+        if name.first != "#" { return entities[name] }
+        let hex = name.dropFirst().first?.lowercased() == "x"
+        guard let value = UInt32(name.dropFirst(hex ? 2 : 1), radix: hex ? 16 : 10),
+              let scalar = Unicode.Scalar(value) else { return nil }
+        return String(scalar)
     }
 
     /// 对单个非活动段落执行等长实时预览投影；输出 UTF-16 长度严格等于输入。
@@ -458,6 +474,32 @@ enum LivePreviewProjection {
             }
         }
 
+        // 只处理内核确认的标签与实体。占位符保持 UTF-16 索引，活动行仍由原生文本视图编辑。
+        if masks.contains(where: { $0 & SourceStyleMask.htmlToken.rawValue != 0 }) {
+            var i = 0
+            while i < contentLength {
+                let mask = SourceStyleMask(rawValue: masks[i])
+                guard mask.contains(.htmlToken) else { i += 1; continue }
+                let start = i
+                if mask.contains(.marker) {
+                    while i < contentLength, SourceStyleMask(rawValue: masks[i]).contains([.htmlToken, .marker]) { i += 1 }
+                    markHide(start..<i)
+                } else {
+                    let delimiter: UInt16 = chars[i] == 0x26 ? 0x3B : 0x3E
+                    repeat { i += 1 } while i < contentLength && chars[i - 1] != delimiter && masks[i] == masks[start]
+                    let token = raw.substring(with: NSRange(location: start, length: i - start))
+                    if let display = htmlValue(token), display.utf16.count <= i - start {
+                        actions[start] = .html(display, length: i - start, mask: mask.subtracting(.htmlToken).rawValue)
+                        changed = true
+                    }
+                }
+            }
+            if let first = chars.firstIndex(where: { $0 != 32 && $0 != 9 }),
+               SourceStyleMask(rawValue: masks[first]).contains([.htmlToken, .marker]) {
+                markHide(0..<first)
+            }
+        }
+
         // The Rust reading model supplies numbering and offsets for both references and definitions.
         var index = 0
         while index < contentLength {
@@ -747,6 +789,12 @@ enum LivePreviewProjection {
                 projected.removeAttribute(.inlinePill, range: runRange)
                 projected.removeAttribute(.strikethroughStyle, range: runRange)
                 projected.removeAttribute(.underlineStyle, range: runRange)
+            case .html(let display, let length, let mask):
+                let range = NSRange(location: index, length: length)
+                let value = display + String(repeating: "\u{2060}", count: length - display.utf16.count)
+                projected.replaceCharacters(in: range, with: value)
+                projected.setAttributes(styling.style(mask), range: range)
+                index += length
             case .replace(let unit, let mask):
                 let runRange = NSRange(location: index, length: 1)
                 let replacement = String(utf16CodeUnits: [unit], count: 1)

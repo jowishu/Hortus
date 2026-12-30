@@ -81,6 +81,15 @@ pub fn extract_markdown_link_at_utf16(
     utf16_offset: u64,
 ) -> Option<MarkdownLinkHitInfo> {
     let offset = usize::try_from(utf16_offset).ok()?;
+    if let Some((destination, range)) = hortus_document::html::link_at(&text, offset) {
+        return Some(MarkdownLinkHitInfo {
+            destination,
+            title: None,
+            kind: "inline".into(),
+            start_utf16: range.start as u64,
+            end_utf16: range.end as u64,
+        });
+    }
     let hit = links_extract_markdown_link(&text, offset)?;
     Some(MarkdownLinkHitInfo {
         destination: hit.destination,

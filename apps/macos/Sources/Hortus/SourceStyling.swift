@@ -521,6 +521,15 @@ enum MacTypography {
             }
         }
 
+        if styleMask.contains(.htmlCenter), isReading || isLivePreview {
+            let paragraph = paragraphStyle(for: paragraphMask, fontSize: fontSize)
+            paragraph.alignment = .center
+            if isFirstParagraph { paragraph.paragraphSpacingBefore = 0 }
+            let updated = NSMutableAttributedString(attributedString: source)
+            updated.addAttribute(.paragraphStyle, value: paragraph, range: NSRange(location: 0, length: updated.length))
+            return updated
+        }
+
         // 标题段落：文首（offset == 0）段前距归零；引用内标题同步应用引用左缩进。
         if headingLevel > 0 {
             let baseStyle = (source.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)

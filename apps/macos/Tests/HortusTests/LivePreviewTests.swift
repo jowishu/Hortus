@@ -977,4 +977,68 @@ struct LivePreviewTests {
         #expect(f.view.string == source + "继续")
         await f.close()
     }
+
+    @Test func htmlReadmeInReadingAndEditingPreservesSourceAndLinks() async throws {
+        let source = """
+        <div align='center'>
+            <h1>🌿 Garden</h1>
+            <p><em>Read &amp; learn</em></p>
+            <a href="./中文.md"><img alt="切换中文" src="https://example.org/badge.svg"></a>
+            <table>
+              <tr>
+                <td align="center"><img src="./群.png" alt="社群" width="280"><br>社群</td>
+              </tr>
+            </table>
+        </div>
+
+        &emsp;&emsp;正文 <strong>重要</strong> &#x1F33F;
+
+        <details>
+        <summary><b>问题</b></summary>
+
+        答案
+        </details>
+
+        ~~~html
+        <strong>&amp; sample</strong>
+        ~~~
+        """
+        let f = try ReadingTests.Fixture(source)
+        try MediaTests.writeImage(f.editing.vault.appendingPathComponent("群.png"), width: 640, height: 240)
+        try await ready(f.editing)
+        let view = f.view
+        let ns = source as NSString
+        view.setSelectedRange(NSRange(location: ns.range(of: "答案").location, length: 0))
+        f.editing.layoutHost()
+        let heading = try paragraphAttributedString(in: view, forLineContaining: "Garden")
+        #expect(visibleText(heading) == "🌿 Garden")
+        let style = heading.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle
+        #expect(style?.alignment == .center)
+        #expect(visibleText(try paragraphAttributedString(in: view, forLineContaining: "Read &")) == "Read & learn")
+        #expect(visibleText(try paragraphAttributedString(in: view, forLineContaining: "切换中文")) == "切换中文")
+        let body = try paragraphAttributedString(in: view, forLineContaining: "正文")
+        #expect(visibleText(body) == "\u{2003}\u{2003}正文 重要 🌿")
+        #expect(body.length == ns.lineRange(for: ns.range(of: "正文")).length)
+        let badge = ns.range(of: "切换中文")
+        let hit = extractMarkdownLinkAtUtf16(text: source, utf16Offset: UInt64(badge.location))
+        #expect(hit?.destination == "./中文.md")
+        #expect(view.mediaBlocks.count == 1)
+        let media = try #require(view.mediaViews.first)
+        #expect(media.imageFrame.width == 280)
+        #expect(abs(media.frame.midX - view.textContainerInset.width - view.layoutContentWidth / 2) < 2)
+        view.setSelectedRange(NSRange(location: badge.location, length: 0))
+        let active = try paragraphAttributedString(in: view, forLineContaining: "切换中文")
+        #expect(active.string == ns.substring(with: ns.lineRange(for: badge)))
+        #expect(view.string == source)
+        #expect(!f.document.dirty)
+        try await f.start()
+        #expect(view.string.contains("🌿 Garden"))
+        #expect(view.string.contains("切换中文"))
+        #expect(view.string.contains("问题") && view.string.contains("答案"))
+        #expect(view.string.contains("<strong>&amp; sample</strong>"))
+        #expect(!view.string.contains("<div") && !view.string.contains("<img") && !view.string.contains("<summary"))
+        #expect(view.mediaViews.count == 1)
+        #expect(try await f.editing.text() == source)
+        await f.close()
+    }
 }

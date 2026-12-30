@@ -4969,6 +4969,19 @@ final class DiagramTextView: NSTextView {
             }
             if liveOrReading {
                 let rawLine = storage.mutableString.substring(with: line)
+                // 非活动的纯容器标签不保留空白行。移动光标至该行后恢复原生段落。
+                if !isReading, media.isEmpty, rawLine.contains("<") {
+                    var hidden = false
+                    var visible = false
+                    styling.overlapping(line) { run, span in
+                        if SourceStyleMask(rawValue: run.mask).contains([.htmlToken, .marker]) {
+                            hidden = true
+                        } else if !storage.mutableString.substring(with: span).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            visible = true
+                        }
+                    }
+                    if hidden && !visible { fragment.replacement = .zero; return }
+                }
                 if rawLine.contains("\u{2610}") || rawLine.contains("\u{2611}") {
                     fragment.hasVectorCheckbox = true
                 } else if !isReading, rawLine.contains("[ ]") || rawLine.contains("[x]") || rawLine.contains("[X]") {
@@ -5621,7 +5634,9 @@ final class DiagramTextView: NSTextView {
             for index in indices {
                 let media = self.mediaViews[index]
                 visibleMedia.insert(ObjectIdentifier(media))
-                media.frame.origin = CGPoint(x: self.textContainerInset.width, y: mediaY + self.textContainerInset.height)
+                let centered = SourceStyleMask(rawValue: self.sourceStyling?.mask(at: offset) ?? 0).contains(.htmlCenter)
+                let inset = centered ? max(0, (self.layoutContentWidth - media.frame.width) / 2) : 0
+                media.frame.origin = CGPoint(x: self.textContainerInset.width + inset, y: mediaY + self.textContainerInset.height)
                 media.isHidden = false; media.becameVisible()
                 mediaY += media.preferredSize.height
             }

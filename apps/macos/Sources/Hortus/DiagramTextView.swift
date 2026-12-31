@@ -1132,6 +1132,21 @@ struct NoteText: NSViewRepresentable {
             if changingLine {
                 guard !isSuppressingLayoutScroll else { return nil }
                 let active = view.activeEditingLineRanges
+                // 末尾空行输入首字时，旧的零长活动范围已随文本平移到新文末。
+                // 仍在同一行，不能用首字排版结束前的临时行框补偿滚动。
+                if let old = active.first, let text = view.textStorage?.mutableString,
+                   text.length == view.sourceUTF16Length {
+                    if caret.location == text.length, old == caret, text.lineRange(for: caret).length > 0 {
+                        return nil
+                    }
+                    // 两个空行之间切换只会改变行距归属，没有需要补偿的预览块。
+                    if (caret.location == text.length || old.location == text.length),
+                       DiagramTextView.followsEmptyParagraph(at: text.length, in: text) {
+                        let blank = text.lineRange(for: NSRange(location: text.length - 1, length: 0))
+                        if (old.location == text.length && caret.location == blank.location)
+                            || (caret.location == text.length && old == blank) { return nil }
+                    }
+                }
                 // NSLocationInRange 不含右端点。普通文末输入仍在原活动行，不请求额外排版。
                 guard !active.isEmpty, !active.contains(where: {
                     NSLocationInRange(caret.location, $0)
@@ -3031,6 +3046,52 @@ final class TableFormulaAccessibilityElement: NSAccessibilityElement {
     }
 }
 
+/// AppKit 用零长度的 selection 段绘制原生光标，用 standard 段定位输入法。
+/// 两者共用正文字高，原始行框仍负责换行、选区、命中测试和视口定位。
+private final class NoteTextLayoutManager: NSTextLayoutManager {
+    var bodyCaretHeight: CGFloat?
+
+    override func enumerateTextSegments(
+        in textRange: NSTextRange, type: NSTextLayoutManager.SegmentType,
+        options: NSTextLayoutManager.SegmentOptions = [],
+        using block: (NSTextRange?, CGRect, CGFloat, NSTextContainer) -> Bool
+    ) {
+        // 只修改实际插入点，未选中位置的查询仍需返回原始几何（鼠标命中、滚动保锚）。
+        guard textRange.isEmpty, type == .selection || type == .standard, let height = bodyCaretHeight,
+              textSelections.contains(where: { selection in
+                  selection.textRanges.contains { $0.isEmpty && $0.location.compare(textRange.location) == .orderedSame }
+              }) else {
+            return super.enumerateTextSegments(in: textRange, type: type, options: options, using: block)
+        }
+        super.enumerateTextSegments(in: textRange, type: type, options: options) { range, rect, baseline, container in
+            guard rect.width == 0, rect.height > 0 else { return block(range, rect, baseline, container) }
+            var caret = rect
+            // 文末的合成行会把行距加在上方，保持光标底边不动。其余行在行框内居中。
+            let delta = rect.height - height
+            if delta > 0, let content = textContentManager as? NSTextContentStorage,
+               content.documentRange.endLocation.compare(textRange.location) == .orderedSame,
+               let text = content.textStorage?.mutableString, text.length > 0,
+               [0x0A, 0x0D].contains(text.character(at: text.length - 1)) {
+                caret.origin.y += delta
+            } else {
+                caret.origin.y += (delta / 2).rounded()
+            }
+            caret.size.height = height
+            return block(range, caret, baseline, container)
+        }
+    }
+
+    func insertionLineRect(at location: any NSTextLocation) -> CGRect {
+        var line = CGRect.zero
+        super.enumerateTextSegments(in: NSTextRange(location: location), type: .selection,
+                                    options: .rangeNotRequired) { _, rect, _, _ in
+            line = rect
+            return false
+        }
+        return line
+    }
+}
+
 @MainActor
 final class DiagramTextView: NSTextView {
     let linkCompletion = LinkCompletion()
@@ -3164,6 +3225,26 @@ final class DiagramTextView: NSTextView {
         }
     }
 
+    override func moveToEndOfDocument(_ sender: Any?) {
+        // 首次跨屏跳到文末时，TextKit 用估算高度滚动，排完目标视口后光标可能仍被裁切。
+        // 只在明确的跳转命令内校准，不在日常输入、短距离移动或手动滚动后追随光标。
+        let visible = effectiveVisibleRect
+        let distant = isLivePreviewDocument && isEditable && !compositionActive && scrollPastEndHeight > 0
+            && !ReadingColumnLayout.writing.typewriterMode && documentContentHeight > visible.maxY + visible.height
+        super.moveToEndOfDocument(sender)
+        let target = selectedRange()
+        guard distant, target == NSRange(location: sourceUTF16Length, length: 0),
+              let manager = textLayoutManager else { return }
+        for _ in 0..<3 {
+            manager.textViewportLayoutController.layoutViewport()
+            needsLayout = true
+            layoutSubtreeIfNeeded()
+            guard let line = characterLineRect(at: target.location), line.maxY > effectiveVisibleRect.maxY else { break }
+            scrollRangeToVisible(target)
+        }
+        updateInsertionPointStateAndRestartTimer(true)
+    }
+
     override func moveUp(_ sender: Any?) {
         if !enterHiddenTypographyLine(up: true) { super.moveUp(sender) }
     }
@@ -3274,6 +3355,16 @@ final class DiagramTextView: NSTextView {
         guard type == .string, let text = selectionPlainText() else { return false }
         return pasteboard.setString(text, forType: .string)
     }
+    /// 光标前最后一个实际段落只包含换行符。CRLF 作为一个换行处理。
+    fileprivate static func followsEmptyParagraph(at position: Int, in text: NSString) -> Bool {
+        guard position > 0, position <= text.length else { return false }
+        var start = position - 1
+        let last = text.character(at: start)
+        guard last == 0x0A || last == 0x0D else { return false }
+        if last == 0x0A, start > 0, text.character(at: start - 1) == 0x0D { start -= 1 }
+        return start == 0 || [0x0A, 0x0D].contains(text.character(at: start - 1))
+    }
+
     // TextKit 在选择末尾合成空行的过程中会暂时移除行距。只在原生选区变更期间
     // 传递选中前的可见位置，防止每次进入空行都多滚动一次行距。
     fileprivate private(set) var finalLineOffsetBeforeSelection: CGFloat?
@@ -3285,8 +3376,23 @@ final class DiagramTextView: NSTextView {
            let text = textStorage?.mutableString, text.length == target.location,
            [0x0A, 0x0D].contains(text.character(at: target.location - 1)) {
             finalLineOffsetBeforeSelection = viewportOffsetForCharacter(at: target.location)
+            // 未选中的合成行会将行距算入高度。只扣除实测差值，重复点击同一行时差值为零。
+            if Self.followsEmptyParagraph(at: target.location, in: text),
+               let prior = characterLineRect(at: target.location - 1), let last = characterLineRect(at: target.location),
+               let offset = finalLineOffsetBeforeSelection {
+                finalLineOffsetBeforeSelection = offset - max(0, last.height - prior.height)
+            }
         }
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
+        // 鼠标按下时 TextKit 把行距计入合成空行的光标，松开时又以这个临时位置保锚。
+        // 在跟踪阶段只重排末尾换行符，让原生插入点在两次选区通知之间保持相同的行框。
+        if stillSelecting, finalLineOffsetBeforeSelection != nil,
+           let manager = textLayoutManager, let content = manager.textContentManager,
+           let start = content.location(content.documentRange.endLocation, offsetBy: -1),
+           let last = NSTextRange(location: start, end: content.documentRange.endLocation) {
+            manager.invalidateLayout(for: last)
+            manager.ensureLayout(for: last)
+        }
         redrawInlineMath()
     }
     override func becomeFirstResponder() -> Bool {
@@ -3332,7 +3438,7 @@ final class DiagramTextView: NSTextView {
     private var accessibilityChildrenBuilt = false
     private(set) var formulaAccessibilityBuildCount = 0
     /// 嵌入卡片里的正文没有自己的滚动容器，不能借用宿主窗口的滚动几何。
-    var isEmbedded = false
+    var isEmbedded = false { didSet { updateCaretHeight() } }
     /// 零水平内边距容器（如 Agent 侧栏消息正文）齐平绘制顶层代码块卡片，防止左右外溢。
     var flushCodeBlockCards = false
     #if DEBUG
@@ -3385,7 +3491,7 @@ final class DiagramTextView: NSTextView {
     private(set) var imageWarningRects: [CGRect] = []
     var mathViews: [MathBlockView] = [] { didSet { mathParagraphs.removeAll(keepingCapacity: true) } }
     var mathParagraphs: [Int: MathBlockView] = [:]
-    var isReading = false
+    var isReading = false { didSet { updateCaretHeight() } }
     weak var readingCoordinator: ReadingText.Coordinator?
     weak var editingCoordinator: NoteText.EditorCoordinator?
     var readingFinder: ReadingTextFinderClient?
@@ -3426,7 +3532,22 @@ final class DiagramTextView: NSTextView {
     }
     private var diagramViewportAnchor: (ordinal: UInt32, nodeID: String, screen: ScenePoint)?
     private(set) var lastInstallRestoredDiagramViewport = false
-    var sourceTypingAttributes: [NSAttributedString.Key: Any]?
+    var sourceTypingAttributes: [NSAttributedString.Key: Any]? {
+        didSet { updateCaretHeight() }
+    }
+
+    var bodyCaretHeight: CGFloat? { (textLayoutManager as? NoteTextLayoutManager)?.bodyCaretHeight }
+
+    private func updateCaretHeight() {
+        guard let manager = textLayoutManager as? NoteTextLayoutManager else { return }
+        guard isMarkdownDocument, !isReading, !isEmbedded, let font = sourceTypingAttributes?[.font] as? NSFont else {
+            manager.bodyCaretHeight = nil
+            return
+        }
+        let style = sourceTypingAttributes?[.paragraphStyle] as? NSParagraphStyle
+        let natural = ceil(font.ascender - font.descender + (manager.usesFontLeading ? font.leading : 0))
+        manager.bodyCaretHeight = max(natural, style?.minimumLineHeight ?? 0)
+    }
     weak var sourceStyling: SourceStyling? {
         didSet { updateFontLeading() }
     }
@@ -3437,9 +3558,21 @@ final class DiagramTextView: NSTextView {
         let native = sourceMode || !isMarkdownDocument
             || AppFonts.bodyFontAvailability(family: ReadingColumnLayout.writing.chineseFont) != .installed
         if manager.usesFontLeading != native { manager.usesFontLeading = native }
+        updateCaretHeight()
     }
     override var typingAttributes: [NSAttributedString.Key: Any] {
-        get { compositionActive ? super.typingAttributes : sourceTypingAttributes ?? super.typingAttributes }
+        get {
+            guard !compositionActive, var base = sourceTypingAttributes else { return super.typingAttributes }
+            // 连续空行的间距由前一空段提供，合成末行只使用字体本身的光标高度。
+            if isLivePreviewDocument, selectedRange() == NSRange(location: sourceUTF16Length, length: 0),
+               let text = textStorage?.mutableString, text.length == sourceUTF16Length,
+               Self.followsEmptyParagraph(at: sourceUTF16Length, in: text),
+               let style = (base[.paragraphStyle] as? NSParagraphStyle)?.mutableCopy() as? NSMutableParagraphStyle {
+                style.lineSpacing = 0
+                base[.paragraphStyle] = style
+            }
+            return base
+        }
         set { super.typingAttributes = compositionActive ? newValue : sourceTypingAttributes ?? newValue }
     }
     var diagramStorage: DiagramContentStorage?
@@ -3674,12 +3807,8 @@ final class DiagramTextView: NSTextView {
 
     // 空末行和自动折行处需要插入点自身的矩形，不能用前一个字符的行高。
     private func insertionRect(at location: any NSTextLocation, in manager: NSTextLayoutManager) -> CGRect? {
-        var caret = CGRect.zero
-        manager.enumerateTextSegments(in: NSTextRange(location: location), type: .selection,
-                                      options: .rangeNotRequired) { _, rect, _, _ in
-            caret = rect
-            return false
-        }
+        guard let manager = manager as? NoteTextLayoutManager else { return nil }
+        let caret = manager.insertionLineRect(at: location)
         guard caret.height > 0 else { return nil }
         return caret.offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
     }
@@ -3845,7 +3974,7 @@ final class DiagramTextView: NSTextView {
     convenience init(diagramLayout: Bool) {
         let content = DiagramContentStorage()
         content.textStorage = NSTextStorage()
-        let manager = NSTextLayoutManager()
+        let manager = NoteTextLayoutManager()
         content.addTextLayoutManager(manager)
         let container = NSTextContainer(size: CGSize(width: 700, height: CGFloat.greatestFiniteMagnitude))
         manager.textContainer = container
@@ -4284,11 +4413,17 @@ final class DiagramTextView: NSTextView {
             markedRange: compositionActive ? markedRange() : NSRange(location: NSNotFound, length: 0)
         )
         guard next != activeEditingLineRanges else { return }
-        let diff = LivePreviewProjection.symmetricDifference(
+        var diff = LivePreviewProjection.symmetricDifference(
             old: activeEditingLineRanges,
             new: next,
             limit: storage.length
         )
+        // 末行获得首字后，前一空段不再承担合成行的间距，同步刷新其换行符。
+        if let old = activeEditingLineRanges.first, old.length == 0, old.location == storage.length,
+           let line = next.first, line.length > 0, NSMaxRange(line) == storage.length,
+           Self.followsEmptyParagraph(at: line.location, in: storage.mutableString) {
+            diff = LivePreviewProjection.normalize(diff + [NSRange(location: line.location - 1, length: 1)], limit: storage.length)
+        }
         activeEditingLineRanges = next
         guard invalidate, !diff.isEmpty, let diagramStorage else { return }
         let start = ProcessInfo.processInfo.systemUptime

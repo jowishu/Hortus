@@ -16,7 +16,7 @@ struct EditingTests {
         let path: String
         let coordinator = NoteText.EditorCoordinator()
         let service = DiagramService()
-        init(_ source: String, path: String = "note.md") throws {
+        init(_ source: String, path: String = "note.md", showCaret: Bool = false) throws {
             directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             vault = directory.appendingPathComponent("vault")
             try FileManager.default.createDirectory(at: vault, withIntermediateDirectories: true)
@@ -37,7 +37,10 @@ struct EditingTests {
             view.autoresizingMask = [.width]
             view.textContainerInset = NSSize(width: 30, height: 24)
             view.minimumDocumentHeightForTesting = 100_000
-            window = NSWindow(contentRect: scroll.frame, styleMask: [.titled], backing: .buffered, defer: false)
+            window = showCaret
+                ? NonIntrusiveTestWindow(contentRect: scroll.frame, styleMask: [.titled], backing: .buffered, defer: false)
+                : NSWindow(contentRect: scroll.frame, styleMask: [.titled], backing: .buffered, defer: false)
+            (window as? NonIntrusiveTestWindow)?.simulatesKeyWindow = showCaret
             window.isReleasedWhenClosed = false
             window.contentView = scroll
             scroll.documentView = view
@@ -417,6 +420,247 @@ struct EditingTests {
         let typed = view.firstRect(forCharacterRange: view.selectedRange(), actualRange: nil)
         #expect(abs(typed.height - before.height) <= 1)
         #expect(abs(typed.minY - before.minY) <= 1)
+        await f.close()
+    }
+
+    @Test(arguments: ["- Client: 负责和 Store Server 通信。\n", "- Client: 负责和 Store Server 通信。\n\n",
+                      "正文和 Store Server 通信。\n"])
+    func clickingBelowFinalListKeepsCaretAndViewportStable(_ last: String) async throws {
+        let saved = ReadingColumnLayout.writing
+        defer { ReadingColumnLayout.writing = saved }
+        ReadingColumnLayout.writing.chineseFont = "PingFang SC"
+        let source = String(repeating: "前文\n\n", count: 72)
+            + "![架构](figure.png)\n\n下面有两个角色：\n\n- Master Service\n" + last
+        let f = try Fixture(source)
+        let view = f.view
+        view.minimumDocumentHeightForTesting = 0
+        try MediaTests.writeImage(f.vault.appendingPathComponent("figure.png"), width: 960, height: 850)
+        try await f.ready()
+        f.coordinator.update(NoteText(text: source, path: f.path, vault: f.vault.path, fontSize: 15,
+            service: f.service, core: f.core, document: f.document, remember: { _, _ in }, bodyFont: "Helvetica"))
+        try await f.ready()
+        let end = source.utf16.count
+        let item = (source as NSString).range(of: "Store Server").location
+        let clip = f.scroll.contentView
+        view.setSelectedRange(NSRange(location: item, length: 0))
+        f.layoutHost()
+        clip.scroll(to: CGPoint(x: 0, y: view.maxScrollY - 92))
+        f.scroll.reflectScrolledClipView(clip)
+        f.layoutHost()
+        let initial = clip.bounds.minY
+        let y = try #require(view.viewportOffsetForCharacter(at: item))
+        func caret() -> CGRect { view.firstRect(forCharacterRange: view.selectedRange(), actualRange: nil) }
+        let height = caret().height
+        // 先点入留白，再点一次同一空行，随后反复切回列表项。
+        var blankY: CGFloat?
+        for blank in [true, true, false, true, false, true, false, true, false, true] {
+            let target = blank ? end : item
+            let rect = view.firstRect(forCharacterRange: NSRange(location: target, length: 0), actualRange: nil)
+            let point = f.window.convertPoint(fromScreen: CGPoint(x: rect.minX + (blank ? 200 : 0), y: rect.midY - (blank ? 54 : 0)))
+            let hit = view.characterIndexForInsertion(at: view.convert(point, from: nil))
+            if blank { try #require(hit == end) }
+            else { try #require((source as NSString).lineRange(for: NSRange(location: item, length: 0)).contains(hit)) }
+            // 按下与松开分两次更新选区。只检查松开后的高度会漏掉按住期间的跳动。
+            let ranges = [NSValue(range: NSRange(location: hit, length: 0))]
+            view.setSelectedRanges(ranges, affinity: .downstream, stillSelecting: true)
+            // 未选中时合成行的矩形可能含有额外行距，以实际显示的插入点为准。
+            if blank && blankY == nil { blankY = caret().minY }
+            let expectedY = blank && abs(rect.height - height) > 1 ? try #require(blankY) : rect.minY
+            #expect(abs(caret().height - height) <= 1)
+            #expect(abs(caret().minY - expectedY) <= 1)
+            #expect(abs(clip.bounds.minY - initial) <= 1)
+            try await Task.sleep(for: .milliseconds(25))
+            f.layoutHost()
+            #expect(abs(caret().height - height) <= 1)
+            #expect(abs(caret().minY - expectedY) <= 1)
+            view.setSelectedRanges(ranges, affinity: .downstream, stillSelecting: false)
+            #expect(abs(caret().height - height) <= 1)
+            try await Task.sleep(for: .milliseconds(35))
+            f.layoutHost()
+            let offset = try #require(view.viewportOffsetForCharacter(at: item))
+            #expect(abs(caret().minY - expectedY) <= 1)
+            #expect(view.selectedRange().location == hit)
+            #expect(abs(caret().height - height) <= 1)
+            #expect(abs(clip.bounds.minY - initial) <= 1)
+            #expect(abs(offset - y) <= 1)
+        }
+        #expect(view.string == source)
+        #expect(!f.document.dirty)
+        f.layoutHost()
+        let before = caret()
+        view.setSelectedRange(NSRange(location: item, length: 0))
+        f.layoutHost()
+        view.setSelectedRange(NSRange(location: end, length: 0))
+        f.layoutHost()
+        #expect(abs(clip.bounds.minY - initial) <= 1)
+        #expect(abs(caret().minY - before.minY) <= 1)
+        if last.hasSuffix("\n\n") {
+            for _ in 0..<3 {
+                view.moveUp(nil)
+                f.layoutHost()
+                #expect(view.selectedRange().location == end - 1)
+                #expect(abs(caret().height - height) <= 1)
+                #expect(abs(clip.bounds.minY - initial) <= 1)
+                view.moveDown(nil)
+                f.layoutHost()
+                #expect(view.selectedRange().location == end)
+                #expect(abs(caret().height - height) <= 1)
+                #expect(abs(clip.bounds.minY - initial) <= 1)
+                #expect(abs(caret().minY - before.minY) <= 1)
+            }
+        }
+        view.insertText("继续", replacementRange: view.selectedRange())
+        try await f.ready()
+        #expect(abs(caret().minY - before.minY) <= 1)
+        #expect(abs(clip.bounds.minY - initial) <= 1)
+        #expect(view.string == source + "继续")
+        await f.close()
+    }
+
+    @Test func jumpingToEndOfUnmeasuredNoteKeepsEntireCaretVisible() async throws {
+        let saved = ReadingColumnLayout.writing
+        defer { ReadingColumnLayout.writing = saved }
+        ReadingColumnLayout.writing.chineseFont = "PingFang SC"
+        ReadingColumnLayout.writing.lineHeight = 1.6
+        let source = String(repeating: "## 章节\n\n- item 1.\n- 中文 abc\n\n", count: 100)
+        let f = try Fixture(source, showCaret: true)
+        let view = f.view
+        view.minimumDocumentHeightForTesting = 0
+        // ready() 会预排整篇，掩盖首次跳转时视口外的估算高度。
+        try await eventually { view.isEditable && !view.diagramPending && !f.coordinator.styling.pending }
+        view.moveToBeginningOfDocument(nil)
+        f.window.displayIfNeeded()
+        let height = view.firstRect(forCharacterRange: view.selectedRange(), actualRange: nil).height
+        try #require(height > 0)
+        view.moveToEndOfDocument(nil)
+        for step in 0..<3 {
+            try await Task.sleep(for: .milliseconds(80))
+            let range = view.selectedRange()
+            let rect = view.firstRect(forCharacterRange: range, actualRange: nil)
+            let indicator = try #require(view.subviews.compactMap { $0 as? NSTextInsertionIndicator }.first)
+            #expect(abs(rect.height - height) <= 1)
+            #expect(indicator.frame.height == height)
+            #expect(indicator.frame.maxY <= view.effectiveVisibleRect.maxY + 1)
+            if step == 0 { view.moveUp(nil) }
+            if step == 1 { view.moveDown(nil) }
+        }
+        #expect(view.selectedRange() == NSRange(location: source.utf16.count, length: 0))
+        await f.close()
+    }
+
+    @Test func caretHeightAcrossEndOfFinalHeading() async throws {
+        let source = "正文\n\n# Final"
+        let f = try Fixture(source, showCaret: true)
+        try await f.ready()
+        let view = f.view
+        func caret() -> CGRect {
+            f.layoutHost()
+            return view.firstRect(forCharacterRange: view.selectedRange(), actualRange: nil)
+        }
+        view.moveToBeginningOfDocument(nil)
+        let body = caret()
+        view.moveToEndOfDocument(nil)
+        let end = caret()
+        view.moveLeft(nil)
+        let previous = caret()
+        view.moveRight(nil)
+        let next = caret()
+        #expect(body.height > 0)
+        #expect(view.selectedRange().location == source.utf16.count)
+        for rect in [previous, next] {
+            #expect(abs(rect.minY - end.minY) <= 1)
+            #expect(abs(rect.height - body.height) <= 1)
+        }
+        await f.close()
+    }
+
+    @Test func caretHeightAcrossListExitAndNavigation() async throws {
+        let saved = ReadingColumnLayout.writing
+        defer { ReadingColumnLayout.writing = saved }
+        ReadingColumnLayout.writing.chineseFont = "PingFang SC"
+        let source = "普通正文 Mixed\n\n# 标题\n\n> 引用\n\n~~~swift\nlet value = 1\n~~~\n\n"
+            + "有 **强调**、[链接](note.md) 和 $x$。\n\n- Master Service\n- Client: 用户和 Store Server."
+        let f = try Fixture(source, showCaret: true)
+        let view = f.view
+        view.minimumDocumentHeightForTesting = 0
+        try await f.ready()
+        f.coordinator.update(NoteText(text: source, path: f.path, vault: f.vault.path, fontSize: 15,
+            service: f.service, core: f.core, document: f.document, remember: { _, _ in }, bodyFont: "Helvetica"))
+        try await f.ready()
+        func caret() -> CGRect { view.firstRect(forCharacterRange: view.selectedRange(), actualRange: nil) }
+        view.setSelectedRange(NSRange(location: 0, length: 0))
+        f.layoutHost()
+        let body = caret().height
+        try #require(body > 0)
+        func check(_ name: String) {
+            let rect = caret()
+            view.updateInsertionPointStateAndRestartTimer(true)
+            f.window.displayIfNeeded()
+            let native = view.subviews.compactMap { $0 as? NSTextInsertionIndicator }.first
+            #expect(native?.frame.height == body, "\(name)")
+            #expect(view.selectedRange().length == 0)
+            #expect(abs(rect.height - body) <= 1, "\(name) \(rect.height) vs \(body)")
+        }
+        view.moveToEndOfDocument(nil)
+        check("end")
+        view.insertNewline(nil)
+        try await f.ready()
+        #expect(view.string == source + "\n- ")
+        check("list")
+        let listY = caret().minY
+        view.insertNewline(nil)
+        check("exit-now")
+        try await f.ready()
+        #expect(view.string == source + "\n")
+        check("exit")
+        #expect(abs(caret().minY - listY) <= 1)
+        view.insertNewline(nil)
+        try await f.ready()
+        check("second-newline")
+        view.moveUp(nil)
+        check("up-blank")
+        view.moveUp(nil)
+        check("up-item")
+        view.moveDown(nil)
+        check("down-blank")
+        view.moveDown(nil)
+        check("down-end")
+        view.moveLeft(nil)
+        check("left")
+        view.moveRight(nil)
+        check("right")
+        view.moveToBeginningOfDocument(nil)
+        check("start")
+        view.moveWordRight(nil)
+        check("word-right")
+        view.moveWordLeft(nil)
+        check("word-left")
+        view.moveToEndOfParagraph(nil)
+        check("paragraph-end")
+        view.moveToBeginningOfParagraph(nil)
+        check("paragraph-start")
+        view.moveRightAndModifySelection(nil)
+        #expect(view.selectedRange().length > 0)
+        view.moveRight(nil)
+        check("collapse")
+        for needle in ["普通正文", "\n\n", "标题", "引用", "value", "强调", "链接", "$x$", "Client"] {
+            let range = (source as NSString).range(of: needle)
+            let pos = range.location + 1
+            view.setSelectedRange(NSRange(location: pos, length: 0))
+            f.layoutHost()
+            check(needle)
+            view.moveToBeginningOfLine(nil)
+            check("home")
+            view.moveToEndOfLine(nil)
+            check("line-end")
+        }
+        let drag = NSRange(location: 0, length: (source as NSString).range(of: "引用").location + 1)
+        view.setSelectedRanges([NSValue(range: drag)], affinity: .downstream, stillSelecting: true)
+        view.setSelectedRanges([NSValue(range: drag)], affinity: .downstream, stillSelecting: false)
+        #expect(view.selectedRange() == drag)
+        view.moveLeft(nil)
+        check("after-drag")
+        #expect(view.string == source + "\n\n")
         await f.close()
     }
 

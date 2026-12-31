@@ -571,6 +571,41 @@ final class TableCellEditorTextView: NSTextView {
 
     private var bodyFontFamily: String?
 
+    // 单元格使用 TextKit 1，系统插入指示器会包含行距。仅对齐光标和输入法定位框，
+    // 保留原来的行中心、换行计算、组字滚动与单元格高度。
+    override func didAddSubview(_ subview: NSView) {
+        super.didAddSubview(subview)
+        guard let indicator = subview as? NSTextInsertionIndicator else { return }
+        indicator.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(caretFrameChanged),
+                                               name: NSView.frameDidChangeNotification, object: indicator)
+        alignCaret(indicator)
+    }
+    override func willRemoveSubview(_ subview: NSView) {
+        if subview is NSTextInsertionIndicator {
+            NotificationCenter.default.removeObserver(self, name: NSView.frameDidChangeNotification, object: subview)
+        }
+        super.willRemoveSubview(subview)
+    }
+    @objc private func caretFrameChanged(_ note: Notification) {
+        if let indicator = note.object as? NSTextInsertionIndicator { alignCaret(indicator) }
+    }
+    private func alignCaret(_ indicator: NSTextInsertionIndicator) {
+        guard let height = hostTextView?.bodyCaretHeight else { return }
+        let frame = indicator.frame
+        guard frame.height > 0, abs(frame.height - height) > 0.01 else { return }
+        indicator.frame = NSRect(x: frame.minX, y: frame.midY - height / 2, width: frame.width, height: height)
+    }
+
+    override func firstRect(forCharacterRange range: NSRange, actualRange: NSRangePointer?) -> NSRect {
+        var rect = super.firstRect(forCharacterRange: range, actualRange: actualRange)
+        guard range.length == 0, range == selectedRange(), rect.height > 0,
+              let height = hostTextView?.bodyCaretHeight else { return rect }
+        rect.origin.y = rect.midY - height / 2
+        rect.size.height = height
+        return rect
+    }
+
     func configureStyle(fontSize: Double, bodyFont: String? = nil, isHeader: Bool, alignment: TableColumnAlignment) {
         self.bodyFontFamily = bodyFont
         let weight: NSFont.Weight = isHeader ? .bold : .regular

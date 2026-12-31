@@ -571,6 +571,10 @@ enum MacTypography {
                 // 让空行光标和输入首字后的正文光标共用原生字体高度。
                 if !isReading, let style = attributes[.paragraphStyle] as? NSMutableParagraphStyle {
                     style.paragraphSpacingBefore += style.lineSpacing
+                    // 末尾空段之后还有 TextKit 合成的插入行，在此保留两行之间的间距。
+                    if isLivePreview, NSMaxRange(range) == documentText?.length {
+                        style.paragraphSpacingBefore += style.lineSpacing
+                    }
                     style.lineSpacing = 0
                 }
                 updated.addAttributes(attributes, range: NSRange(location: 0, length: updated.length))

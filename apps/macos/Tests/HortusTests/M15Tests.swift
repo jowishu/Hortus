@@ -368,6 +368,26 @@ struct M15Tests {
         await f.close()
     }
 
+    @Test func cellCaretMatchesBodyAcrossEnglishChineseAndBlankLines() async throws {
+        let f = try TableFixture("正文\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\n结尾", simulateKey: true)
+        try await f.ready()
+        f.view.setSelectedRange(NSRange(location: 0, length: 0))
+        let body = f.view.firstRect(forCharacterRange: f.view.selectedRange(), actualRange: nil).height
+        let media = try f.firstTableMedia()
+        try f.clickCell(media: media, row: 1, column: 0)
+        let editor = f.view.tableEditor.cellEditor
+        editor.loadContent("English\n中文\n\n", selectAll: false)
+        for pos in [0, 8, 11, 12] {
+            editor.setSelectedRange(NSRange(location: pos, length: 0))
+            f.layoutHost()
+            let native = try #require(editor.subviews.compactMap { $0 as? NSTextInsertionIndicator }.first)
+            let ime = editor.firstRect(forCharacterRange: editor.selectedRange(), actualRange: nil)
+            #expect(abs(native.frame.height - body) <= 1)
+            #expect(abs(ime.height - body) <= 1)
+        }
+        await f.close()
+    }
+
     @Test(arguments: [false, true])
     func wrappedChineseCaretStaysInsideEditingCell(composing: Bool) async throws {
         let source = "正文\n\n| yi | er | san |\n| --- | --- | --- |\n| 1 | 2 | 3 |\n| 4 | 5 | 6 |\n\n结尾"

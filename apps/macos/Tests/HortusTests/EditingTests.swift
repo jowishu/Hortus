@@ -714,6 +714,111 @@ struct EditingTests {
         await fixture.close()
     }
 
+    @Test func externalSavePreservesCaretAndManuallyScrolledViewport() async throws {
+        let source = (1...130).map { "第\($0)段 中文 🙂 字符与 English" }.joined(separator: "\n\n")
+        let f = try Fixture(source)
+        let view = f.view
+        view.minimumDocumentHeightForTesting = 0
+        try MediaTests.writeImage(f.vault.appendingPathComponent("figure.png"), width: 720, height: 420)
+        try await f.ready()
+
+        func saveExternally(_ text: String, anchor: Int, expected: CGFloat) async throws {
+            let reload = try #require(f.document.onReload)
+            defer { f.document.onReload = reload }
+            var firstOffset: CGFloat?
+            f.document.onReload = { value in
+                reload(value)
+                if let line = view.characterLineRect(at: anchor, ensureLayout: true) {
+                    firstOffset = line.minY - view.effectiveVisibleRect.minY
+                }
+            }
+            try Data(text.utf8).write(to: f.document.io.url, options: .atomic)
+            f.document.refresh()
+            try await eventually { view.string == text && !f.coordinator.styling.pending && !view.diagramPending }
+            try await f.ready()
+            f.layoutHost()
+            let initial = try #require(firstOffset)
+            #expect(abs(initial - expected) < 3, "first offset \(initial), expected \(expected)")
+            #expect(!f.coordinator.hasPendingInitialAnchor)
+            #expect(!f.document.dirty)
+        }
+        func checkPosition(_ position: Int, _ expected: CGFloat) throws {
+            let line = try #require(view.characterLineRect(at: position))
+            let actual = line.minY - view.effectiveVisibleRect.minY
+            #expect(abs(actual - expected) < 3, "offset \(actual), expected \(expected)")
+        }
+        let needle = "第85段 中文 🙂"
+        let caret = NSMaxRange((source as NSString).range(of: needle))
+        view.setSelectedRange(NSRange(location: caret, length: 0))
+        f.layoutHost()
+        view.restoreViewportAnchor(location: caret, offset: 183)
+        f.layoutHost()
+        let offset = try #require(view.viewportOffsetForCharacter(at: caret))
+        let prefix = "## 新增章节\n\n![图](figure.png)\n\n$$\nx+y\n$$\n\n"
+        let extended = prefix + source
+        let shifted = caret + prefix.utf16.count
+        try await saveExternally(extended, anchor: shifted, expected: offset)
+        #expect(view.selectedRange() == NSRange(location: shifted, length: 0))
+        try checkPosition(shifted, offset)
+
+        let selected = (extended as NSString).range(of: needle)
+        view.setSelectedRange(selected)
+        view.restoreViewportAnchor(location: (extended as NSString).range(of: "第36段").location, offset: 30)
+        f.layoutHost()
+        let visible = try #require(view.visibleViewportAnchor())
+        #expect(view.viewportOffsetForCharacter(at: selected.location) == nil)
+        try await saveExternally(source, anchor: visible.location - prefix.utf16.count, expected: visible.offset)
+        #expect(view.selectedRange() == (source as NSString).range(of: needle))
+        try checkPosition(visible.location - prefix.utf16.count, visible.offset)
+        #expect(view.viewportOffsetForCharacter(at: view.selectedRange().location) == nil)
+        await f.close()
+    }
+
+    @Test func externalSaveMapsMultipleChangesAndAllowsImmediateInteraction() async throws {
+        let source = (1...100).map { "行\($0) 中文 🥑 正文" }.joined(separator: "\n")
+        let f = try Fixture(source)
+        try await f.ready()
+        let view = f.view
+        let selection = "行60 中文 🥑"
+        let range = (source as NSString).range(of: selection)
+        view.setSelectedRange(range)
+        view.restoreViewportAnchor(location: range.location, offset: 170)
+        f.layoutHost()
+        let changed = "新增前言\n" + source + "\n结尾也修改了"
+        try Data(changed.utf8).write(to: f.document.io.url)
+        f.document.refresh()
+        try await eventually { view.string == changed && !f.coordinator.styling.pending && !view.diagramPending }
+        f.layoutHost()
+        let mapped = (changed as NSString).range(of: selection)
+        #expect(view.selectedRange() == mapped)
+        let offset = try #require(view.viewportOffsetForCharacter(at: mapped.location))
+        #expect(abs(offset - 170) < 3)
+
+        // 相同内容的通知不重建排版，也不清空撤销历史。
+        let count = view.layoutRefreshCount
+        f.document.onReload?(changed)
+        #expect(view.selectedRange() == mapped)
+        #expect(view.layoutRefreshCount == count)
+        #expect(!f.coordinator.hasPendingInitialAnchor)
+
+        let originalReload = try #require(f.document.onReload)
+        let next = "另一次保存\n" + changed
+        let moved = NSRange(location: (next as NSString).range(of: "行30 ").location, length: 0)
+        f.document.onReload = { text in
+            originalReload(text)
+            view.setSelectedRange(moved)
+            view.restoreViewportAnchor(location: moved.location, offset: 140)
+        }
+        try Data(next.utf8).write(to: f.document.io.url, options: .atomic)
+        f.document.refresh()
+        try await eventually { view.string == next && !f.coordinator.styling.pending && !view.diagramPending }
+        f.layoutHost()
+        #expect(view.selectedRange() == moved)
+        #expect(!f.coordinator.hasPendingInitialAnchor)
+        #expect(!f.document.dirty)
+        await f.close()
+    }
+
     @Test func automaticSaveFailureRetryExternalReloadAndConflictChoices() async throws {
         let fixture = try Fixture(Self.source)
         try await fixture.ready()

@@ -602,10 +602,83 @@ struct NoteText: NSViewRepresentable {
                 if pathChanged || tokenChanged || fontChanged { schedule(force: true) } else { schedule() }
             }
         }
+        /// 以 TextKit 使用的 UTF-16 偏移映射外部保存前后的选区与视口。
+        /// 只比较公共首尾，避免在主线程对长文做全量编辑距离计算。
+        private struct ReloadPositions {
+            let old: NSString
+            let new: NSString
+            let prefix: Int
+            let oldEnd: Int
+            let newEnd: Int
+
+            init(_ before: String, _ after: String) {
+                old = before as NSString
+                new = after as NSString
+                let a = before.utf16, b = after.utf16
+                var start = 0
+                for (left, right) in zip(a, b) {
+                    if left != right { break }
+                    start += 1
+                }
+                let limit = min(old.length, new.length) - start
+                var suffix = 0
+                for (left, right) in zip(a.reversed(), b.reversed()) {
+                    if suffix >= limit || left != right { break }
+                    suffix += 1
+                }
+                prefix = start
+                oldEnd = old.length - suffix
+                newEnd = new.length - suffix
+            }
+
+            func position(_ offset: Int, trailing: Bool = false) -> Int {
+                let index = min(max(0, offset), old.length)
+                // 选区右端和文末的追加内容不应被自动选入。
+                if index < prefix || (index == prefix && (trailing || index == old.length)) { return index }
+                if index >= oldEnd { return newEnd + (index - oldEnd) }
+                // 一次保存改动了前后多处时，仍可按未改动的唯一正文行定位。
+                let line = old.lineRange(for: NSRange(location: index, length: 0))
+                let value = old.substring(with: line)
+                if !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let match = new.range(of: value, options: .literal)
+                    if match.location != NSNotFound, match == new.range(of: value, options: [.literal, .backwards]) {
+                        return match.location + (index - line.location)
+                    }
+                }
+                // 原位置本身被替换或删除，限制在新内容内，避开表情和组合字符内部。
+                let target = min(index, newEnd)
+                return target < new.length ? new.rangeOfComposedCharacterSequence(at: target).location : new.length
+            }
+
+            func selection(_ range: NSRange) -> NSRange {
+                let start = position(range.location)
+                let end = range.length == 0 ? start : position(NSMaxRange(range), trailing: true)
+                return NSRange(location: start, length: max(0, end - start))
+            }
+        }
+
         private func reload(_ text: String, preserve: Bool) {
             guard let view else { return }
+            var selection = NSRange(location: 0, length: 0)
+            var reloadAnchor: PendingInitialAnchor?
+            if preserve {
+                let previous = view.string
+                guard !previous.utf8.elementsEqual(text.utf8) else { return }
+                let positions = ReloadPositions(previous, text)
+                let original = view.selectedRange()
+                selection = positions.selection(original)
+                // 光标可见时保持当前行；手动滚走后保留正在浏览的内容，不强行显示选区。
+                if !userLiveScrolling, !view.compositionActive, !text.isEmpty {
+                    let visible = view.viewportOffsetForCharacter(at: original.location).map { (location: original.location, offset: $0) }
+                        ?? view.visibleViewportAnchor()
+                    if let visible {
+                        let target = visible.location == original.location ? selection.location : positions.position(visible.location)
+                        reloadAnchor = PendingInitialAnchor(location: target, length: 0, viewportOffset: visible.offset,
+                                                            entryTarget: .prose, restoreSelection: false)
+                    }
+                }
+            }
             resetOutlineTracking()
-            let selection = view.selectedRange()
             let origin = view.enclosingScrollView?.contentView.bounds.origin ?? .zero
             pendingListRefreshRange = nil
             knowledgeTask?.cancel()
@@ -625,15 +698,23 @@ struct NoteText: NSViewRepresentable {
             pendingTextChange = false
             view.string = text; view.sourceUTF16Length = view.textStorage?.length ?? 0
             view.undoManager?.removeAllActions()
-            view.setSelectedRange(NSRange(location: preserve ? min(selection.location, view.sourceUTF16Length) : 0,
-                                          length: preserve ? min(selection.length, max(0, view.sourceUTF16Length - selection.location)) : 0))
-            view.enclosingScrollView?.contentView.scroll(to: preserve ? origin : CGPoint(x: 0, y: view.minScrollY))
+            view.setSelectedRange(selection)
             view.updateActiveEditingLineRanges(invalidate: false)
+            if let reloadAnchor, let offset = reloadAnchor.viewportOffset {
+                // 同步恢复首帧，异步样式和媒体安装后再按同一行校正。等待期间不重设选区。
+                view.restoreViewportAnchor(location: reloadAnchor.location, offset: offset)
+            } else {
+                view.enclosingScrollView?.contentView.scroll(to: preserve ? origin : CGPoint(x: 0, y: view.minScrollY))
+            }
             suppress = false; suppressSelection = false
             view.isSelectable = true
             view.isEditable = computeIsEditable()
             view.setAccessibilityLabel(view.isEditable ? L10n.string("Note") : L10n.string("Note, read-only"))
-            if !preserve, let document,
+            if let reloadAnchor {
+                pendingInitialAnchor = reloadAnchor
+                awaitingInitialStyles = true
+                awaitingInitialMedia = !view.sourceMode && !view.isPlainTextDocument
+            } else if !preserve, let document,
                (document.sourceSelectionLength > 0 || document.sourceAnchor > 0
                 || document.sourceAnchorViewportOffset != nil || document.pendingEditingEntryTarget != nil) {
                 let preservedOffset = document.sourceAnchorViewportOffset

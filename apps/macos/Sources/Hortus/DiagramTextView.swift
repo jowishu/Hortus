@@ -1141,6 +1141,10 @@ struct NoteText: NSViewRepresentable {
             }
             guard !ranges.contains(where: { NSLocationInRange(caret.location, $0) }),
                   let offset = view.viewportOffsetForCharacter(at: caret.location) else { return nil }
+            if changingLine, caret.location == view.sourceUTF16Length,
+               let before = view.finalLineOffsetBeforeSelection {
+                return (caret.location, before)
+            }
             // TextKit 在选中末尾合成空行时会先去掉占位段落的行距。以选中前
             // 的位置为准，让第一字开始排版时和空行使用同一条基线。
             if changingLine, caret.location == view.sourceUTF16Length,
@@ -3270,7 +3274,18 @@ final class DiagramTextView: NSTextView {
         guard type == .string, let text = selectionPlainText() else { return false }
         return pasteboard.setString(text, forType: .string)
     }
+    // TextKit 在选择末尾合成空行的过程中会暂时移除行距。只在原生选区变更期间
+    // 传递选中前的可见位置，防止每次进入空行都多滚动一次行距。
+    fileprivate private(set) var finalLineOffsetBeforeSelection: CGFloat?
     override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
+        let previous = finalLineOffsetBeforeSelection
+        defer { finalLineOffsetBeforeSelection = previous }
+        if isLivePreviewDocument, !compositionActive, ranges.count == 1, let target = ranges.first?.rangeValue,
+           target.length == 0, target.location == sourceUTF16Length, target.location > 0,
+           let text = textStorage?.mutableString, text.length == target.location,
+           [0x0A, 0x0D].contains(text.character(at: target.location - 1)) {
+            finalLineOffsetBeforeSelection = viewportOffsetForCharacter(at: target.location)
+        }
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
         redrawInlineMath()
     }
@@ -3562,7 +3577,7 @@ final class DiagramTextView: NSTextView {
         }
         guard let fragment = manager.textLayoutFragment(for: targetLoc) else {
             // 文末右括号之后的插入点没有对应字符，TextKit 可能只返回插入矩形。
-            return isLivePreviewDocument && clampedPosition == sourceUTF16Length
+            return (isReading || isLivePreviewDocument) && clampedPosition == sourceUTF16Length
                 ? insertionRect(at: location, in: manager) : nil
         }
         if let noteFragment = fragment as? NoteLayoutFragment, noteFragment.replacement != nil {
@@ -3645,9 +3660,15 @@ final class DiagramTextView: NSTextView {
         }
     }
 
+    /// 文末定位和命中测试只考虑正文，忽略为手动滚动预留的空间。
+    var documentContentHeight: CGFloat {
+        max(frame.height - scrollPastEndHeight,
+            (textLayoutManager?.usageBoundsForTextContainer.maxY ?? 0) + 2 * textContainerInset.height)
+    }
+
     private var scrollPastEndHeight: CGFloat {
         let writing = ReadingColumnLayout.writing
-        guard writing.scrollPastEnd, !isReading, isEditable, hostScroll != nil else { return 0 }
+        guard writing.scrollPastEnd, isReading || isEditable, hostScroll != nil else { return 0 }
         return max(0, floor(effectiveVisibleRect.height * writing.scrollPastEndRatio) - textContainerInset.height)
     }
 
@@ -5280,7 +5301,7 @@ final class DiagramTextView: NSTextView {
         } else { contentHeight = usageHeight }
         let width = isEmbedded ? frame.width
             : (enclosingScrollView as? DiagramScrollView)?.stableContentWidth ?? frame.width
-        // 在编辑视图底部预留可调空间，不改正文或顶部内边距。
+        // 阅读和编辑共用文末滚动空间，切换时才能保留末行相对视口的位置。
         // 每次都从 TextKit 内容高度重新计算，避免重复排版时累加留白。
         let viewportHeight = isEmbedded ? 0 : enclosingScrollView?.contentView.bounds.height ?? 0
         var height = max(viewportHeight, contentHeight + scrollPastEndHeight)

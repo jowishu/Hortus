@@ -456,7 +456,7 @@ extension NoteDocument {
         if mapped == nil {
             if coordinator.atDocumentBottom() {
                 mapped = coordinator.sourceLength
-                position = nil
+                position = view.sourceUTF16Length
             } else if let visible = coordinator.visibleInsertionPosition() {
                 position = visible
                 mapped = coordinator.sourcePosition(at: visible)

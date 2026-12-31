@@ -1022,8 +1022,7 @@ struct ReadingText: NSViewRepresentable {
             guard let view else { return false }
             let visible = view.effectiveVisibleRect
             guard visible.minY > 0.5 else { return false }
-            let content = max(view.frame.height,
-                              (view.textLayoutManager?.usageBoundsForTextContainer.maxY ?? 0) + view.textContainerInset.height * 2)
+            let content = view.documentContentHeight
             return visible.maxY >= content - view.textContainerInset.height - 0.5
         }
 
@@ -1082,8 +1081,7 @@ struct ReadingText: NSViewRepresentable {
                 }
             }
             // 4. 命中测试仍不可信时，退到与视口顶部相交的块起点。
-            let content = max(view.frame.height,
-                              (view.textLayoutManager?.usageBoundsForTextContainer.maxY ?? 0) + view.textContainerInset.height * 2)
+            let content = view.documentContentHeight
             for index in ranges.indices {
                 let topRect = rect(at: ranges[index].location)
                 guard !topRect.isEmpty else { continue }
@@ -1199,7 +1197,7 @@ struct ReadingText: NSViewRepresentable {
                 for _ in 0..<3 {
                     view.layoutSubtreeIfNeeded()
                     let target = view.characterLineRect(at: position, ensureLayout: true) ?? rect(at: position)
-                    guard !target.isEmpty else { break }
+                    guard target.height > 0 else { break }
                     let minY = view.minScrollY
                     let maxY = view.maxScrollY
                     let viewportHeight = view.effectiveVisibleRect.height

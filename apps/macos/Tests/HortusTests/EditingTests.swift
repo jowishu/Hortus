@@ -389,6 +389,68 @@ struct EditingTests {
         await fixture.close()
     }
 
+    @Test(arguments: [1.6, 2.0])
+    func bodyAndBlankLineCaretGeometry(_ lineHeight: Double) async throws {
+        let saved = ReadingColumnLayout.writing
+        defer { ReadingColumnLayout.writing = saved }
+        ReadingColumnLayout.writing.lineHeight = lineHeight
+        let source = "Local Cache 混排\n\n## 标题\n\n解决\n"
+        let f = try Fixture(source)
+        f.view.minimumDocumentHeightForTesting = 0
+        try await f.ready()
+        let view = f.view
+        let blank = (source as NSString).range(of: "\n\n").location + 1
+        func caret(at position: Int) -> CGRect {
+            let selected = NSRange(location: position, length: 0)
+            view.setSelectedRange(selected)
+            f.layoutHost()
+            return view.firstRect(forCharacterRange: selected, actualRange: nil)
+        }
+        let body = caret(at: 0)
+        #expect(body.height > 0)
+        for position in [source.utf16.count - 3, source.utf16.count, blank] {
+            #expect(abs(caret(at: position).height - body.height) <= 1)
+        }
+        let before = caret(at: blank)
+        view.insertText("中", replacementRange: view.selectedRange())
+        try await f.ready()
+        let typed = view.firstRect(forCharacterRange: view.selectedRange(), actualRange: nil)
+        #expect(abs(typed.height - before.height) <= 1)
+        #expect(abs(typed.minY - before.minY) <= 1)
+        await f.close()
+    }
+
+    @Test func movingBetweenLastParagraphAndEmptyLineKeepsManualScroll() async throws {
+        let source = String(repeating: "前文\n\n", count: 72) + "![说明](figure.png)\n\n## 标题\n解决\n"
+        let f = try Fixture(source)
+        let view = f.view
+        view.minimumDocumentHeightForTesting = 0
+        try MediaTests.writeImage(f.vault.appendingPathComponent("figure.png"), width: 960, height: 850)
+        try await f.ready()
+        let end = source.utf16.count
+        let clip = f.scroll.contentView
+        view.setSelectedRange(NSRange(location: end - 3, length: 0))
+        f.layoutHost()
+        clip.scroll(to: CGPoint(x: 0, y: view.maxScrollY - 92))
+        f.scroll.reflectScrolledClipView(clip)
+        f.layoutHost()
+        let initial = clip.bounds.minY
+        let heading = (source as NSString).range(of: "## 标题").location
+        let y = try #require(view.viewportOffsetForCharacter(at: heading))
+        for i in 0..<10 {
+            if i.isMultiple(of: 2) { view.moveDown(nil) } else { view.moveUp(nil) }
+            try await Task.sleep(for: .milliseconds(35))
+            f.layoutHost()
+            let offset = try #require(view.viewportOffsetForCharacter(at: heading))
+            #expect(abs(clip.bounds.minY - initial) <= 1)
+            #expect(view.selectedRange().location == (i.isMultiple(of: 2) ? end : end - 3))
+            #expect(abs(offset - y) <= 1)
+        }
+        #expect(view.string == source)
+        #expect(!f.document.dirty)
+        await f.close()
+    }
+
     @Test func scrollPastEndKeepsLastLineNearCenterWhileTyping() async throws {
         // 确保最大测试窗口仍有足够的滚动空间。
         let body = (0..<100).map { "正文第\($0)行，连续输入时大纲跟随光标。" }.joined(separator: "\n")
@@ -434,7 +496,14 @@ struct EditingTests {
         await fixture.close()
     }
 
-    @Test func scrollPastEndLeavesShortNotesAndReadingUnchanged() async throws {
+    @Test func scrollPastEndIsSharedByReadingAndEditingWithoutForcingScroll() async throws {
+        let original = ReadingColumnLayout.writing
+        defer { ReadingColumnLayout.writing = original }
+        var settings = defaultWritingSettings()
+        settings.scrollPastEnd = true
+        settings.scrollPastEndRatio = 0.5
+        settings.typewriterMode = false
+        ReadingColumnLayout.writing = settings
         let short = try Fixture("一行正文")
         short.view.minimumDocumentHeightForTesting = 0
         try await short.ready()
@@ -445,6 +514,19 @@ struct EditingTests {
         reading.view.minimumDocumentHeightForTesting = 0
         try await reading.start()
         let view = reading.view
+        let height = view.effectiveVisibleRect.height
+        let bottom = try #require(view.textLayoutManager?.usageBoundsForTextContainer.maxY) + view.textContainerInset.height
+        #expect(abs(view.frame.height - bottom - floor(height / 2)) <= 1)
+        #expect(abs(view.effectiveVisibleRect.minY) <= 1)
+        reading.coordinator.reveal(source: reading.coordinator.sourceLength)
+        reading.editing.layoutHost()
+        #expect(view.maxScrollY - reading.editing.scroll.contentView.bounds.minY > height * 0.4)
+        #expect(reading.coordinator.atDocumentBottom())
+
+        settings.scrollPastEnd = false
+        ReadingColumnLayout.writing = settings
+        view.needsLayout = true
+        try await reading.ready()
         let usage = try #require(view.textLayoutManager?.usageBoundsForTextContainer.maxY)
         #expect(abs(view.frame.height - usage - 2 * view.textContainerInset.height) <= 1)
         await reading.close()

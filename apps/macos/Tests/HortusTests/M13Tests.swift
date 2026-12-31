@@ -547,17 +547,79 @@ struct M13Tests {
         let caret = NSMaxRange(target)
         let editor = try await surface(reading: false)
         editor.revealCharacter(at: caret, viewportOffset: 180)
+        let initialY = try #require(editor.viewportOffsetForCharacter(at: caret))
         for _ in 0..<2 {
             await controller.toggleCurrentView()
             let reading = try await surface(reading: true)
             let display = try #require(reading.readingCoordinator?.displayPosition(source: caret))
-            #expect(reading.viewportOffsetForCharacter(at: display) != nil)
+            let readingY = try #require(reading.viewportOffsetForCharacter(at: display))
+            #expect(abs(readingY - initialY) <= 4)
             await controller.toggleCurrentView()
             let restored = try await surface(reading: false)
             #expect(restored.selectedRange().location == caret)
-            #expect(restored.viewportOffsetForCharacter(at: caret) != nil)
+            let restoredY = try #require(restored.viewportOffsetForCharacter(at: caret))
+            #expect(abs(restoredY - initialY) <= 4)
+        }
+        // 在文末手动滚出半屏留白后，末行内和 EOF 的插入点都应原位往返。
+        for position in [source.utf16.count - 2, source.utf16.count] {
+            let active = try await surface(reading: false)
+            active.revealCharacter(at: position, viewportOffset: active.effectiveVisibleRect.height / 2)
+            let expected = try #require(active.viewportOffsetForCharacter(at: position))
+            #expect(expected < active.effectiveVisibleRect.height * 0.60)
+            for _ in 0..<2 {
+                await controller.toggleCurrentView()
+                let read = try await surface(reading: true)
+                let display = try #require(read.readingCoordinator?.displayPosition(source: position))
+                #expect(read.selectedRange().location == display)
+                let readingY = try #require(read.viewportOffsetForCharacter(at: display))
+                #expect(abs(readingY - expected) <= 4, "source \(position), reading \(readingY), expected \(expected)")
+                await controller.toggleCurrentView()
+                let edit = try await surface(reading: false)
+                #expect(edit.selectedRange().location == position)
+                let editingY = try #require(edit.viewportOffsetForCharacter(at: position))
+                #expect(abs(editingY - expected) <= 4, "source \(position), editing \(editingY), expected \(expected)")
+            }
         }
         await app.closeStandaloneAfterPromotion(controller)
+    }
+
+    @Test func toggleKeepsWrappedParagraphEndOnItsLastVisualLine() async throws {
+        let prose = String(repeating: "正文包含 **强调** 和 English，", count: 68)
+        let source = String(repeating: "前文\n\n", count: 24) + prose + "**段落结尾**\n\n" + String(repeating: "后文\n\n", count: 24)
+        let f = try ReadingTests.Fixture(source)
+        f.view.minimumDocumentHeightForTesting = 0
+        let caret = NSMaxRange((source as NSString).range(of: "**段落结尾**"))
+        // 测试宿主先加载编辑器，等它消费自己的初始定位之后再模拟切换。
+        try await f.editing.ready()
+        f.document.sourceAnchor = caret
+        f.document.sourceAnchorViewportOffset = 176
+        try await f.start()
+        let end = NSMaxRange((f.view.string as NSString).range(of: "段落结尾"))
+        let display = f.view.selectedRange().location
+        #expect(abs(display - end) <= 1, "display \(display), expected \(end)")
+        let rect = try #require(f.view.characterLineRect(at: end - 1, ensureLayout: true))
+        #expect(abs(rect.minY - f.view.effectiveVisibleRect.minY - 176) <= 4)
+        f.document.captureReadingAnchor(from: f.view)
+        #expect(f.document.sourceAnchor == caret)
+        await f.close()
+    }
+
+    @Test func toggleFollowsManualScrollToEndWhenReadingCaretIsOffscreen() async throws {
+        let source = String(repeating: "正文段落\n\n", count: 80) + "最后一行\n"
+        let f = try ReadingTests.Fixture(source)
+        f.view.minimumDocumentHeightForTesting = 0
+        try await f.start()
+        f.view.setSelectedRange(NSRange(location: 0, length: 0))
+        let scroll = f.editing.scroll
+        scroll.contentView.scroll(to: CGPoint(x: 0, y: f.view.maxScrollY))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        f.editing.layoutHost()
+        #expect(f.view.viewportOffsetForCharacter(at: f.view.selectedRange().location) == nil)
+        let offset = try #require(f.view.viewportOffsetForCharacter(at: f.view.sourceUTF16Length))
+        f.document.captureReadingAnchor(from: f.view)
+        #expect(f.document.sourceAnchor == source.utf16.count)
+        #expect(f.document.sourceAnchorViewportOffset == offset)
+        await f.close()
     }
 
     @Test func toggleUsesNewReadingCaretEvenNearBottom() async throws {

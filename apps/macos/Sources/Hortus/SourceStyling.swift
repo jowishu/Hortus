@@ -566,7 +566,14 @@ enum MacTypography {
                     .paragraphStyle: PlainTextStyling.paragraphStyle(fontSize: fontSize),
                 ], range: NSRange(location: 0, length: updated.length))
             } else {
-                updated.addAttributes(blankLineAttributes(styling), range: NSRange(location: 0, length: updated.length))
+                let attributes = blankLineAttributes(styling)
+                // TextKit 把只有换行符的段落的行距计入插入点高度。保留相同总间距，
+                // 让空行光标和输入首字后的正文光标共用原生字体高度。
+                if !isReading, let style = attributes[.paragraphStyle] as? NSMutableParagraphStyle {
+                    style.paragraphSpacingBefore += style.lineSpacing
+                    style.lineSpacing = 0
+                }
+                updated.addAttributes(attributes, range: NSRange(location: 0, length: updated.length))
             }
             return updated
         }
